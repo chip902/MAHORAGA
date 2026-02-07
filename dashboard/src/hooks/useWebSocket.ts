@@ -7,16 +7,27 @@ function getWsUrl(token: string): string {
   return `${protocol}//${host}/ws/stream?token=${encodeURIComponent(token)}`
 }
 
+export interface StreamMeta {
+  subscribed: string[]
+  streamStarted: boolean
+  cachedSymbols: string[]
+}
+
 interface UseWebSocketReturn {
   prices: Record<string, PriceState>
   connected: boolean
   subscribe: (symbols: string[]) => void
   unsubscribe: (symbols: string[]) => void
+  meta: StreamMeta | null
+  tickCount: number
 }
 
 export function useWebSocket(token: string): UseWebSocketReturn {
   const [prices, setPrices] = useState<Record<string, PriceState>>({})
   const [connected, setConnected] = useState(false)
+  const [meta, setMeta] = useState<StreamMeta | null>(null)
+  const [tickCount, setTickCount] = useState(0)
+  const tickRef = useRef(0)
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectAttemptsRef = useRef(0)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -50,11 +61,22 @@ export function useWebSocket(token: string): UseWebSocketReturn {
         try {
           const msg = JSON.parse(event.data)
 
-          if (msg.type === 'snapshot' && msg.prices) {
-            pricesRef.current = msg.prices
+          if (msg.type === 'snapshot') {
+            pricesRef.current = msg.prices || {}
             dirtyRef.current = true
-            setPrices({ ...msg.prices })
+            setPrices({ ...pricesRef.current })
+            if (msg.meta) setMeta(msg.meta)
+            console.log('[WS] Snapshot received:', {
+              cachedPrices: Object.keys(msg.prices || {}).length,
+              subscribed: msg.meta?.subscribed || [],
+              streamStarted: msg.meta?.streamStarted,
+            })
           } else if (msg.type === 'price') {
+            tickRef.current++
+            if (tickRef.current % 50 === 1) {
+              console.log(`[WS] Price tick #${tickRef.current}: ${msg.symbol} $${msg.price}`)
+              setTickCount(tickRef.current)
+            }
             const existing = pricesRef.current[msg.symbol] || {} as PriceState
             pricesRef.current[msg.symbol] = {
               ...existing,
@@ -131,5 +153,5 @@ export function useWebSocket(token: string): UseWebSocketReturn {
     }
   }, [])
 
-  return { prices, connected, subscribe, unsubscribe }
+  return { prices, connected, subscribe, unsubscribe, meta, tickCount }
 }

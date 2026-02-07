@@ -211,7 +211,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [tradeModal, setTradeModal] = useState<TradePrefill | null>(null)
-  const { prices: livePrices, connected: wsConnected, subscribe: wsSubscribe } = useWebSocket(getApiToken())
+  const { prices: livePrices, connected: wsConnected, subscribe: wsSubscribe, meta: wsMeta, tickCount: wsTickCount } = useWebSocket(getApiToken())
   const [showSetup, setShowSetup] = useState(false)
   const [setupChecked, setSetupChecked] = useState(false)
   const [time, setTime] = useState(new Date())
@@ -460,11 +460,23 @@ export default function App() {
               label={isMarketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
               pulse={isMarketOpen}
             />
-            <StatusIndicator
-              status={wsConnected ? 'active' : 'error'}
-              label={wsConnected ? 'LIVE' : 'OFFLINE'}
-              pulse={wsConnected}
-            />
+            <Tooltip position="bottom" content={
+              <TooltipContent
+                title="STREAM STATUS"
+                items={[
+                  { label: 'Connection', value: wsConnected ? 'Connected' : 'Disconnected', color: wsConnected ? 'text-hud-success' : 'text-hud-error' },
+                  { label: 'Subscribed', value: wsMeta?.subscribed?.join(', ') || 'None' },
+                  { label: 'Cached', value: `${Object.keys(livePrices).length} symbols` },
+                  { label: 'Ticks', value: wsTickCount.toString() },
+                ]}
+              />
+            }>
+              <StatusIndicator
+                status={wsConnected ? (wsTickCount > 0 ? 'active' : 'warning') : 'error'}
+                label={wsConnected ? (wsTickCount > 0 ? `LIVE ${wsTickCount}` : 'WAITING') : 'OFFLINE'}
+                pulse={wsConnected && wsTickCount > 0}
+              />
+            </Tooltip>
           </div>
           <div className="flex items-center gap-3 md:gap-6 flex-wrap">
             <StatusBar

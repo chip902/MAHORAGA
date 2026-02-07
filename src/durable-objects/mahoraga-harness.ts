@@ -3685,10 +3685,21 @@ Response format:
     this.ctx.acceptWebSocket(server);
 
     const manager = this.ensureStreamManager();
+    const subscribedSymbols = manager.getSubscribedSymbols();
+    const allPrices = manager.getAllPrices();
+
+    console.log(
+      `[MahoragaHarness] Dashboard WebSocket connected. Subscribed: [${subscribedSymbols.join(", ")}], cached prices: ${Object.keys(allPrices).length}`
+    );
 
     const snapshot = JSON.stringify({
       type: "snapshot",
-      prices: manager.getAllPrices(),
+      prices: allPrices,
+      meta: {
+        subscribed: subscribedSymbols,
+        streamStarted: manager.isStarted(),
+        cachedSymbols: Object.keys(allPrices),
+      },
     });
     server.send(snapshot);
 
