@@ -209,3 +209,67 @@ export interface Status {
   stalenessAnalysis?: Record<string, StalenessAnalysis>
   overnightActivity?: OvernightActivity
 }
+
+// ============================================================================
+// MANUAL TRADING TYPES
+// ============================================================================
+
+export interface QuoteData {
+  symbol: string
+  price: number
+  bid: number
+  ask: number
+  change_pct: number
+  volume: number
+  timestamp: string
+}
+
+export interface OrderPreview {
+  symbol: string
+  asset_class: 'us_equity' | 'crypto'
+  side: 'buy' | 'sell'
+  qty?: number
+  notional?: number
+  order_type: 'market' | 'limit' | 'stop' | 'stop_limit'
+  limit_price?: number
+  stop_price?: number
+  time_in_force: 'day' | 'gtc' | 'ioc' | 'fok'
+  estimated_price?: number
+  estimated_cost?: number
+}
+
+export interface PolicyViolation {
+  rule: string
+  message: string
+  current_value: unknown
+  limit_value: unknown
+}
+
+export interface PolicyWarning {
+  rule: string
+  message: string
+}
+
+export interface PolicyResult {
+  allowed: boolean
+  violations: PolicyViolation[]
+  warnings: PolicyWarning[]
+  approval_token?: string
+  expires_at?: string
+}
+
+export interface OrderResult {
+  id: string
+  symbol: string
+  side: 'buy' | 'sell'
+  status: string
+  qty: string
+  filled_avg_price: string | null
+}
+
+export type TradeStep = 'input' | 'preview' | 'executing' | 'result'
+
+export interface TradePrefill {
+  symbol?: string
+  side?: 'buy' | 'sell'
+}

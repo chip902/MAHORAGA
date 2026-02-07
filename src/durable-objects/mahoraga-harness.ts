@@ -37,9 +37,14 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env.d";
+import { consumeApprovalToken, generateApprovalToken, validateApprovalToken } from "../policy/approval";
+import { getDefaultPolicyConfig } from "../policy/config";
+import { PolicyEngine } from "../policy/engine";
 import { createAlpacaProviders } from "../providers/alpaca";
 import { createLLMProvider } from "../providers/llm/factory";
-import type { Account, LLMProvider, MarketClock, Position } from "../providers/types";
+import type { Account, LLMProvider, MarketClock, OrderParams, Position } from "../providers/types";
+import { createD1Client } from "../storage/d1/client";
+import { getRiskState } from "../storage/d1/queries/risk-state";
 
 // ============================================================================
 // SECTION 1: TYPES & CONFIGURATION
@@ -1024,8 +1029,10 @@ export class MahoragaHarness extends DurableObject<Env> {
       "signals",
       "history",
       "setup/status",
+      "orders",
     ];
-    if (protectedActions.includes(action)) {
+    const protectedPrefixes = ["quote/", "order/", "position/"];
+    if (protectedActions.includes(action) || protectedPrefixes.some((prefix) => action.startsWith(prefix))) {
       if (!this.isAuthorized(request)) {
         return this.unauthorizedResponse();
       }
@@ -1076,7 +1083,30 @@ export class MahoragaHarness extends DurableObject<Env> {
           }
           return this.handleKillSwitch();
 
+        case "orders":
+          return this.handleListOrders();
+
+        case "order/preview":
+          if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+          return this.handleOrderPreview(request);
+
+        case "order/submit":
+          if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+          return this.handleOrderSubmit(request);
+
+        case "order/cancel":
+          if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+          return this.handleOrderCancel(request);
+
+        case "position/close":
+          if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+          return this.handlePositionClose(request);
+
         default:
+          if (action.startsWith("quote/")) {
+            const symbol = decodeURIComponent(action.slice(6));
+            return this.handleQuote(symbol);
+          }
           return new Response("Not found", { status: 404 });
       }
     } catch (error) {
@@ -1311,6 +1341,16 @@ export class MahoragaHarness extends DurableObject<Env> {
 
       for (const sym of trending.slice(0, 15)) {
         try {
+          // Skip StockTwits crypto tokens (.X suffix) unless they match enabled crypto symbols
+          if (sym.symbol.endsWith(".X")) {
+            if (!this.state.config.crypto_enabled) continue;
+            const cryptoSymbol = sym.symbol.replace(".X", "/USD");
+            if (!this.state.config.crypto_symbols.includes(cryptoSymbol)) continue;
+          }
+
+          // Skip blacklisted tickers
+          if (this.state.config.ticker_blacklist.includes(sym.symbol)) continue;
+
           const streamRes = await fetchWithRetry(
             `https://api.stocktwits.com/api/2/streams/symbol/${sym.symbol}.json?limit=30`
           );
@@ -1745,7 +1785,7 @@ export class MahoragaHarness extends DurableObject<Env> {
       }
     }
 
-    const maxCryptoPositions = Math.min(this.state.config.crypto_symbols?.length || 3, 3);
+    const maxCryptoPositions = Math.min(this.state.config.crypto_symbols?.length || 3, 15);
     if (cryptoPositions.length >= maxCryptoPositions) return;
 
     const cryptoSignals = this.state.signalCache
@@ -1833,7 +1873,7 @@ JSON response:
           {
             role: "system",
             content:
-              "You are a crypto analyst. Be skeptical of FOMO. Crypto is volatile - only recommend BUY for strong setups. Output valid JSON only.",
+              "You are a crypto trading analyst. Evaluate entry opportunities based on momentum and sentiment data. When momentum and sentiment are positive, recommend BUY. Output valid JSON only.",
           },
           { role: "user", content: prompt },
         ],
@@ -3319,6 +3359,289 @@ Response format:
 
   private async persist(): Promise<void> {
     await this.ctx.storage.put("state", this.state);
+  }
+
+  // ============================================================================
+  // MANUAL TRADING ENDPOINTS
+  // ============================================================================
+
+  private async handleQuote(symbol: string): Promise<Response> {
+    try {
+      const alpaca = createAlpacaProviders(this.env);
+      const isCrypto = symbol.includes("/");
+      const snapshot = isCrypto
+        ? await alpaca.marketData.getCryptoSnapshot(symbol)
+        : await alpaca.marketData.getSnapshot(symbol);
+
+      const changePct = snapshot.prev_daily_bar
+        ? ((snapshot.daily_bar.c - snapshot.prev_daily_bar.c) / snapshot.prev_daily_bar.c) * 100
+        : 0;
+
+      return this.jsonResponse({
+        ok: true,
+        data: {
+          symbol,
+          price: snapshot.latest_trade.price,
+          bid: snapshot.latest_quote.bid_price,
+          ask: snapshot.latest_quote.ask_price,
+          change_pct: changePct,
+          volume: snapshot.daily_bar.v,
+          timestamp: snapshot.latest_trade.timestamp,
+        },
+      });
+    } catch (error) {
+      return this.jsonResponse({ ok: false, error: String(error) });
+    }
+  }
+
+  private async handleOrderPreview(request: Request): Promise<Response> {
+    try {
+      const body = (await request.json()) as {
+        symbol: string;
+        side: "buy" | "sell";
+        qty?: number;
+        notional?: number;
+        order_type?: "market" | "limit" | "stop" | "stop_limit";
+        limit_price?: number;
+        stop_price?: number;
+        time_in_force?: "day" | "gtc" | "ioc" | "fok";
+      };
+
+      if (!body.symbol || !body.side) {
+        return this.jsonResponse({ ok: false, error: "symbol and side are required" });
+      }
+      if (!body.qty && !body.notional) {
+        return this.jsonResponse({ ok: false, error: "qty or notional is required" });
+      }
+
+      const alpaca = createAlpacaProviders(this.env);
+      const db = createD1Client(this.env.DB);
+
+      const [account, positions, clock, riskState, asset] = await Promise.all([
+        alpaca.trading.getAccount(),
+        alpaca.trading.getPositions(),
+        alpaca.trading.getClock(),
+        getRiskState(db),
+        alpaca.trading.getAsset(body.symbol),
+      ]);
+
+      const assetClass = asset?.class || (body.symbol.includes("/") ? "crypto" : "us_equity");
+
+      let estimatedPrice = 0;
+      try {
+        const isCrypto = assetClass === "crypto";
+        const snapshot = isCrypto
+          ? await alpaca.marketData.getCryptoSnapshot(body.symbol)
+          : await alpaca.marketData.getSnapshot(body.symbol);
+        estimatedPrice = snapshot.latest_trade.price;
+      } catch {
+        // If we can't get a quote, proceed without estimated price
+      }
+
+      const orderType = body.order_type || "market";
+      const tif = body.time_in_force || (assetClass === "crypto" ? "gtc" : "day");
+
+      const preview = {
+        symbol: body.symbol,
+        asset_class: assetClass as "us_equity" | "crypto",
+        side: body.side,
+        qty: body.qty,
+        notional: body.notional,
+        order_type: orderType,
+        limit_price: body.limit_price,
+        stop_price: body.stop_price,
+        time_in_force: tif,
+        estimated_price: estimatedPrice,
+        estimated_cost: body.qty ? body.qty * estimatedPrice : body.notional,
+      };
+
+      const policyConfig = getDefaultPolicyConfig(this.env);
+      // Allow crypto trades outside market hours
+      if (assetClass === "crypto") {
+        policyConfig.trading_hours_only = false;
+      }
+      const engine = new PolicyEngine(policyConfig);
+      const policyResult = engine.evaluate({
+        order: preview,
+        account,
+        positions,
+        clock,
+        riskState,
+      });
+
+      let approvalToken: string | undefined;
+      let expiresAt: string | undefined;
+
+      if (policyResult.allowed) {
+        const tokenResult = await generateApprovalToken({
+          preview,
+          policyResult,
+          secret: this.env.MAHORAGA_API_TOKEN,
+          db,
+          ttlSeconds: policyConfig.approval_token_ttl_seconds,
+        });
+        approvalToken = tokenResult.token;
+        expiresAt = tokenResult.expires_at;
+      }
+
+      return this.jsonResponse({
+        ok: true,
+        data: {
+          preview,
+          policy: {
+            allowed: policyResult.allowed,
+            violations: policyResult.violations,
+            warnings: policyResult.warnings,
+            approval_token: approvalToken,
+            expires_at: expiresAt,
+          },
+        },
+      });
+    } catch (error) {
+      return this.jsonResponse({ ok: false, error: String(error) });
+    }
+  }
+
+  private async handleOrderSubmit(request: Request): Promise<Response> {
+    try {
+      const body = (await request.json()) as { approval_token: string };
+      if (!body.approval_token) {
+        return this.jsonResponse({ ok: false, error: "approval_token is required" });
+      }
+
+      const db = createD1Client(this.env.DB);
+      const riskState = await getRiskState(db);
+      if (riskState.kill_switch_active) {
+        return this.jsonResponse({ ok: false, error: "Kill switch is active — trading halted" });
+      }
+
+      const validation = await validateApprovalToken({
+        token: body.approval_token,
+        secret: this.env.MAHORAGA_API_TOKEN,
+        db,
+      });
+
+      if (!validation.valid || !validation.order_params) {
+        return this.jsonResponse({ ok: false, error: validation.reason || "Invalid approval token" });
+      }
+
+      const params = validation.order_params;
+      const alpaca = createAlpacaProviders(this.env);
+
+      const orderParams: OrderParams = {
+        symbol: params.symbol,
+        side: params.side,
+        type: params.order_type,
+        time_in_force: params.time_in_force,
+        qty: params.qty,
+        notional: params.notional,
+        limit_price: params.limit_price,
+        stop_price: params.stop_price,
+      };
+
+      const order = await alpaca.trading.createOrder(orderParams);
+
+      await consumeApprovalToken(db, validation.approval_id!);
+
+      this.log("Manual", "trade_executed", {
+        symbol: params.symbol,
+        side: params.side,
+        qty: params.qty || params.notional,
+        order_type: params.order_type,
+        order_id: order.id,
+      });
+
+      return this.jsonResponse({
+        ok: true,
+        data: {
+          order: {
+            id: order.id,
+            symbol: order.symbol,
+            side: order.side,
+            status: order.status,
+            qty: order.qty,
+            filled_avg_price: order.filled_avg_price,
+          },
+        },
+      });
+    } catch (error) {
+      return this.jsonResponse({ ok: false, error: String(error) });
+    }
+  }
+
+  private async handlePositionClose(request: Request): Promise<Response> {
+    try {
+      const body = (await request.json()) as {
+        symbol: string;
+        qty?: number;
+        percentage?: number;
+      };
+
+      if (!body.symbol) {
+        return this.jsonResponse({ ok: false, error: "symbol is required" });
+      }
+
+      const alpaca = createAlpacaProviders(this.env);
+      const order = await alpaca.trading.closePosition(body.symbol, body.qty, body.percentage);
+
+      // Clean up position entry tracking if full close
+      if (!body.qty && !body.percentage) {
+        delete this.state.positionEntries[body.symbol];
+      } else if (body.percentage === 100) {
+        delete this.state.positionEntries[body.symbol];
+      }
+
+      this.log("Manual", "position_closed", {
+        symbol: body.symbol,
+        qty: body.qty,
+        percentage: body.percentage,
+        order_id: order.id,
+      });
+
+      return this.jsonResponse({
+        ok: true,
+        data: {
+          order: {
+            id: order.id,
+            symbol: order.symbol,
+            side: order.side,
+            status: order.status,
+            qty: order.qty,
+            filled_avg_price: order.filled_avg_price,
+          },
+        },
+      });
+    } catch (error) {
+      return this.jsonResponse({ ok: false, error: String(error) });
+    }
+  }
+
+  private async handleListOrders(): Promise<Response> {
+    try {
+      const alpaca = createAlpacaProviders(this.env);
+      const orders = await alpaca.trading.listOrders({ status: "open", limit: 50 });
+      return this.jsonResponse({ ok: true, data: { orders } });
+    } catch (error) {
+      return this.jsonResponse({ ok: false, error: String(error) });
+    }
+  }
+
+  private async handleOrderCancel(request: Request): Promise<Response> {
+    try {
+      const body = (await request.json()) as { order_id: string };
+      if (!body.order_id) {
+        return this.jsonResponse({ ok: false, error: "order_id is required" });
+      }
+
+      const alpaca = createAlpacaProviders(this.env);
+      await alpaca.trading.cancelOrder(body.order_id);
+
+      this.log("Manual", "order_cancelled", { order_id: body.order_id });
+
+      return this.jsonResponse({ ok: true, data: { cancelled: true, order_id: body.order_id } });
+    } catch (error) {
+      return this.jsonResponse({ ok: false, error: String(error) });
+    }
   }
 
   private jsonResponse(data: unknown): Response {

@@ -6,10 +6,11 @@ import { Metric, MetricInline } from './components/Metric'
 import { StatusIndicator, StatusBar } from './components/StatusIndicator'
 import { SettingsModal } from './components/SettingsModal'
 import { SetupWizard } from './components/SetupWizard'
+import { TradeModal } from './components/TradeModal'
 import { LineChart, Sparkline } from './components/LineChart'
 import { NotificationBell } from './components/NotificationBell'
-import { Tooltip, TooltipContent } from './components/Tooltip'
-import type { Status, Config, LogEntry, Signal, Position, SignalResearch, PortfolioSnapshot } from './types'
+import { Tooltip, TooltipContent, TooltipPortal, useTooltip } from './components/Tooltip'
+import type { Status, Config, LogEntry, Signal, Position, SignalResearch, PortfolioSnapshot, TradePrefill, PositionEntry, StalenessAnalysis } from './types'
 
 const API_BASE = '/api'
 
@@ -110,10 +111,100 @@ function generateMockPriceHistory(currentPrice: number, unrealizedPl: number, po
   return prices
 }
 
+interface PositionRowProps {
+  pos: Position
+  priceHistory: number[]
+  posEntry?: PositionEntry
+  staleness?: StalenessAnalysis
+  isCrypto: boolean
+  onClose: (symbol: string) => void
+  onTrade: (symbol: string) => void
+}
+
+function PositionRow({ pos, priceHistory, posEntry, staleness, isCrypto, onClose, onTrade }: PositionRowProps) {
+  const plPct = (pos.unrealized_pl / (pos.market_value - pos.unrealized_pl)) * 100
+  const holdTime = posEntry ? Math.floor((Date.now() - posEntry.entry_time) / 3600000) : null
+
+  const { triggerRef, triggerProps, tooltipProps } = useTooltip<HTMLTableRowElement>({ position: 'right', delay: 200 })
+
+  return (
+    <>
+      <motion.tr
+        ref={triggerRef}
+        {...triggerProps}
+        key={pos.symbol}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        className="border-b border-hud-line/20 hover:bg-hud-line/10 cursor-help"
+      >
+        <td className="hud-value-sm py-2 px-2">
+          <span>
+            {isCrypto && <span className="text-hud-warning mr-1">₿</span>}
+            {pos.symbol}
+          </span>
+        </td>
+        <td className="hud-value-sm text-right py-2 px-2 hidden sm:table-cell">{pos.qty}</td>
+        <td className="hud-value-sm text-right py-2 px-2 hidden md:table-cell">{formatCurrency(pos.market_value)}</td>
+        <td className={clsx(
+          'hud-value-sm text-right py-2 px-2',
+          pos.unrealized_pl >= 0 ? 'text-hud-success' : 'text-hud-error'
+        )}>
+          <div>{formatCurrency(pos.unrealized_pl)}</div>
+          <div className="text-xs opacity-70">{formatPercent(plPct)}</div>
+        </td>
+        <td className="py-2 px-2">
+          <div className="flex justify-center">
+            <Sparkline data={priceHistory} width={60} height={20} />
+          </div>
+        </td>
+        <td className="py-2 px-2">
+          <div className="flex justify-center gap-1">
+            <button
+              onClick={(e) => { e.stopPropagation(); onClose(pos.symbol) }}
+              className="hud-label hover:text-hud-error transition-colors"
+              title="Close position"
+            >
+              [X]
+            </button>
+            <button
+              onClick={(e) => { e.stopPropagation(); onTrade(pos.symbol) }}
+              className="hud-label hover:text-hud-primary transition-colors"
+              title="Trade options"
+            >
+              [...]
+            </button>
+          </div>
+        </td>
+      </motion.tr>
+      <TooltipPortal
+        {...tooltipProps}
+        content={
+          <TooltipContent
+            title={pos.symbol}
+            items={[
+              { label: 'Entry Price', value: posEntry ? formatCurrency(posEntry.entry_price) : 'N/A' },
+              { label: 'Current Price', value: formatCurrency(pos.current_price) },
+              { label: 'Hold Time', value: holdTime !== null ? `${holdTime}h` : 'N/A' },
+              { label: 'Entry Sentiment', value: posEntry ? `${(posEntry.entry_sentiment * 100).toFixed(0)}%` : 'N/A' },
+              ...(staleness ? [{
+                label: 'Staleness',
+                value: `${(staleness.score * 100).toFixed(0)}%`,
+                color: staleness.shouldExit ? 'text-hud-error' : 'text-hud-text'
+              }] : []),
+            ]}
+            description={posEntry?.entry_reason}
+          />
+        }
+      />
+    </>
+  )
+}
+
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [tradeModal, setTradeModal] = useState<TradePrefill | null>(null)
   const [showSetup, setShowSetup] = useState(false)
   const [setupChecked, setSetupChecked] = useState(false)
   const [time, setTime] = useState(new Date())
@@ -187,6 +278,18 @@ export default function App() {
     const data = await res.json()
     if (data.ok && status) {
       setStatus({ ...status, config: data.data })
+    }
+  }
+
+  const handleClosePosition = async (symbol: string) => {
+    if (!confirm(`Close entire position in ${symbol}?`)) return
+    try {
+      await authFetch(`${API_BASE}/position/close`, {
+        method: 'POST',
+        body: JSON.stringify({ symbol, percentage: 100 }),
+      })
+    } catch {
+      // Position close will be reflected on next status poll
     }
   }
 
@@ -355,7 +458,13 @@ export default function App() {
               overnightActivity={status?.overnightActivity}
               premarketPlan={status?.premarketPlan}
             />
-            <button 
+            <button
+              className="hud-label hover:text-hud-primary transition-colors"
+              onClick={() => setTradeModal({})}
+            >
+              [TRADE]
+            </button>
+            <button
               className="hud-label hover:text-hud-primary transition-colors"
               onClick={() => setShowSettings(true)}
             >
@@ -419,69 +528,22 @@ export default function App() {
                         <th className="hud-label text-right py-2 px-2 hidden md:table-cell">Value</th>
                         <th className="hud-label text-right py-2 px-2">P&L</th>
                         <th className="hud-label text-center py-2 px-2">Trend</th>
+                        <th className="hud-label text-center py-2 px-2 w-16"></th>
                       </tr>
                     </thead>
                     <tbody>
-                      {positions.map((pos: Position) => {
-                        const plPct = (pos.unrealized_pl / (pos.market_value - pos.unrealized_pl)) * 100
-                        const priceHistory = positionPriceHistories[pos.symbol] || []
-                        const posEntry = status?.positionEntries?.[pos.symbol]
-                        const staleness = status?.stalenessAnalysis?.[pos.symbol]
-                        const holdTime = posEntry ? Math.floor((Date.now() - posEntry.entry_time) / 3600000) : null
-                        
-                        return (
-                          <motion.tr 
-                            key={pos.symbol}
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            className="border-b border-hud-line/20 hover:bg-hud-line/10"
-                          >
-                            <td className="hud-value-sm py-2 px-2">
-                              <Tooltip
-                                position="right"
-                                content={
-                                  <TooltipContent
-                                    title={pos.symbol}
-                                    items={[
-                                      { label: 'Entry Price', value: posEntry ? formatCurrency(posEntry.entry_price) : 'N/A' },
-                                      { label: 'Current Price', value: formatCurrency(pos.current_price) },
-                                      { label: 'Hold Time', value: holdTime !== null ? `${holdTime}h` : 'N/A' },
-                                      { label: 'Entry Sentiment', value: posEntry ? `${(posEntry.entry_sentiment * 100).toFixed(0)}%` : 'N/A' },
-                                      ...(staleness ? [{ 
-                                        label: 'Staleness', 
-                                        value: `${(staleness.score * 100).toFixed(0)}%`,
-                                        color: staleness.shouldExit ? 'text-hud-error' : 'text-hud-text'
-                                      }] : []),
-                                    ]}
-                                    description={posEntry?.entry_reason}
-                                  />
-                                }
-                              >
-                                <span className="cursor-help border-b border-dotted border-hud-text-dim">
-                                  {isCryptoSymbol(pos.symbol, config?.crypto_symbols) && (
-                                    <span className="text-hud-warning mr-1">₿</span>
-                                  )}
-                                  {pos.symbol}
-                                </span>
-                              </Tooltip>
-                            </td>
-                            <td className="hud-value-sm text-right py-2 px-2 hidden sm:table-cell">{pos.qty}</td>
-                            <td className="hud-value-sm text-right py-2 px-2 hidden md:table-cell">{formatCurrency(pos.market_value)}</td>
-                            <td className={clsx(
-                              'hud-value-sm text-right py-2 px-2',
-                              pos.unrealized_pl >= 0 ? 'text-hud-success' : 'text-hud-error'
-                            )}>
-                              <div>{formatCurrency(pos.unrealized_pl)}</div>
-                              <div className="text-xs opacity-70">{formatPercent(plPct)}</div>
-                            </td>
-                            <td className="py-2 px-2">
-                              <div className="flex justify-center">
-                                <Sparkline data={priceHistory} width={60} height={20} />
-                              </div>
-                            </td>
-                          </motion.tr>
-                        )
-                      })}
+                      {positions.map((pos: Position) => (
+                        <PositionRow
+                          key={pos.symbol}
+                          pos={pos}
+                          priceHistory={positionPriceHistories[pos.symbol] || []}
+                          posEntry={status?.positionEntries?.[pos.symbol]}
+                          staleness={status?.stalenessAnalysis?.[pos.symbol]}
+                          isCrypto={isCryptoSymbol(pos.symbol, config?.crypto_symbols)}
+                          onClose={handleClosePosition}
+                          onTrade={(symbol) => setTradeModal({ symbol, side: 'sell' })}
+                        />
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -649,6 +711,13 @@ export default function App() {
                           <span className={clsx('hud-value-sm', getSentimentColor(sig.sentiment))}>
                             {(sig.sentiment * 100).toFixed(0)}%
                           </span>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setTradeModal({ symbol: sig.symbol, side: 'buy' }) }}
+                            className="hud-label hover:text-hud-primary transition-colors ml-1"
+                            title="Quick trade"
+                          >
+                            [T]
+                          </button>
                         </div>
                       </motion.div>
                     </Tooltip>
@@ -828,10 +897,22 @@ export default function App() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
           >
-            <SettingsModal 
-              config={config} 
-              onSave={handleSaveConfig} 
-              onClose={() => setShowSettings(false)} 
+            <SettingsModal
+              config={config}
+              onSave={handleSaveConfig}
+              onClose={() => setShowSettings(false)}
+            />
+          </motion.div>
+        )}
+        {tradeModal !== null && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            <TradeModal
+              prefill={tradeModal}
+              onClose={() => setTradeModal(null)}
             />
           </motion.div>
         )}
