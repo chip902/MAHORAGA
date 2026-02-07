@@ -273,3 +273,14 @@ export interface TradePrefill {
   symbol?: string
   side?: 'buy' | 'sell'
 }
+
+export interface PriceState {
+  symbol: string
+  price: number
+  bid: number
+  ask: number
+  volume: number
+  change_pct: number
+  last_bar: { o: number; h: number; l: number; c: number; v: number; t: string } | null
+  updated_at: string
+}

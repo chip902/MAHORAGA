@@ -15,6 +15,13 @@ export default defineConfig({
         secure: true,
         rewrite: (path) => path.replace(/^\/api/, '/agent'),
       },
+      '/ws': {
+        target: apiTarget,
+        changeOrigin: true,
+        secure: true,
+        ws: true,
+        rewrite: (path) => path.replace(/^\/ws/, '/agent'),
+      },
     },
   },
 })

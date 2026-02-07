@@ -29,4 +29,6 @@ export function createAlpacaProviders(env: Env): AlpacaProviders {
 
 export { AlpacaClient, createAlpacaClient } from "./client";
 export { AlpacaMarketDataProvider } from "./market-data";
+export type { AlpacaStreamConfig } from "./stream";
+export { AlpacaStreamManager } from "./stream";
 export { AlpacaTradingProvider } from "./trading";

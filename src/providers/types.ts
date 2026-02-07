@@ -320,3 +320,20 @@ export interface CompletionResult {
 export interface LLMProvider {
   complete(params: CompletionParams): Promise<CompletionResult>;
 }
+
+export interface PriceState {
+  symbol: string;
+  price: number;
+  bid: number;
+  ask: number;
+  volume: number;
+  change_pct: number;
+  last_bar: Bar | null;
+  updated_at: string;
+}
+
+export interface StreamSubscription {
+  trades: string[];
+  quotes: string[];
+  bars: string[];
+}
