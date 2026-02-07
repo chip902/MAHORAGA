@@ -37,12 +37,13 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env.d";
+import { parseBoolean } from "../lib/utils";
 import { consumeApprovalToken, generateApprovalToken, validateApprovalToken } from "../policy/approval";
 import { getDefaultPolicyConfig } from "../policy/config";
 import { PolicyEngine } from "../policy/engine";
-import { createAlpacaProviders } from "../providers/alpaca";
+import { AlpacaStreamManager, createAlpacaProviders } from "../providers/alpaca";
 import { createLLMProvider } from "../providers/llm/factory";
-import type { Account, LLMProvider, MarketClock, OrderParams, Position } from "../providers/types";
+import type { Account, LLMProvider, MarketClock, OrderParams, Position, PriceState } from "../providers/types";
 import { createD1Client } from "../storage/d1/client";
 import { getRiskState } from "../storage/d1/queries/risk-state";
 
@@ -823,6 +824,7 @@ function detectSentiment(text: string): number {
 export class MahoragaHarness extends DurableObject<Env> {
   private state: AgentState = { ...DEFAULT_STATE };
   private _llm: LLMProvider | null = null;
+  private streamManager: AlpacaStreamManager | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -885,6 +887,9 @@ export class MahoragaHarness extends DurableObject<Env> {
       this.log("System", "alarm_skipped", { reason: "Agent not enabled" });
       return;
     }
+
+    // Ensure real-time stream is running during alarm cycles
+    this.ensureStreamManager();
 
     const now = Date.now();
     const RESEARCH_INTERVAL_MS = 120_000;
@@ -1102,6 +1107,9 @@ export class MahoragaHarness extends DurableObject<Env> {
           if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
           return this.handlePositionClose(request);
 
+        case "stream":
+          return this.handleStreamUpgrade(request);
+
         default:
           if (action.startsWith("quote/")) {
             const symbol = decodeURIComponent(action.slice(6));
@@ -1161,6 +1169,7 @@ export class MahoragaHarness extends DurableObject<Env> {
         twitterConfirmations: this.state.twitterConfirmations,
         premarketPlan: this.state.premarketPlan,
         stalenessAnalysis: this.state.stalenessAnalysis,
+        livePrices: this.streamManager ? this.streamManager.getAllPrices() : {},
       },
     });
   }
@@ -3366,6 +3375,15 @@ Response format:
   // ============================================================================
 
   private async handleQuote(symbol: string): Promise<Response> {
+    // Try real-time cache first
+    if (this.streamManager) {
+      const cached = this.streamManager.getPrice(symbol);
+      if (cached && cached.price > 0) {
+        return this.jsonResponse({ ok: true, data: cached });
+      }
+    }
+
+    // Fall back to REST snapshot
     try {
       const alpaca = createAlpacaProviders(this.env);
       const isCrypto = symbol.includes("/");
@@ -3641,6 +3659,123 @@ Response format:
       return this.jsonResponse({ ok: true, data: { cancelled: true, order_id: body.order_id } });
     } catch (error) {
       return this.jsonResponse({ ok: false, error: String(error) });
+    }
+  }
+
+  // ============================================================================
+  // WEBSOCKET STREAMING
+  // ============================================================================
+
+  private handleStreamUpgrade(request: Request): Response {
+    const url = new URL(request.url);
+    const token = url.searchParams.get("token");
+
+    if (!token || !this.constantTimeCompare(token, this.env.MAHORAGA_API_TOKEN)) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    const upgradeHeader = request.headers.get("Upgrade");
+    if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
+      return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+
+    this.ctx.acceptWebSocket(server);
+
+    const manager = this.ensureStreamManager();
+
+    const snapshot = JSON.stringify({
+      type: "snapshot",
+      prices: manager.getAllPrices(),
+    });
+    server.send(snapshot);
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private ensureStreamManager(): AlpacaStreamManager {
+    if (!this.streamManager) {
+      this.streamManager = new AlpacaStreamManager({
+        apiKey: this.env.ALPACA_API_KEY,
+        apiSecret: this.env.ALPACA_API_SECRET,
+        paper: parseBoolean(this.env.ALPACA_PAPER, true),
+      });
+
+      this.streamManager.setUpdateHandler((symbol, priceState) => {
+        this.broadcastPrice(symbol, priceState);
+      });
+    }
+
+    if (!this.streamManager.isStarted()) {
+      this.streamManager.start();
+
+      const positionSymbols = Object.keys(this.state.positionEntries);
+      const signalSymbols = [...new Set(this.state.signalCache.map((s) => s.symbol))];
+      const allSymbols = [...new Set([...positionSymbols, ...signalSymbols])];
+      if (allSymbols.length > 0) {
+        this.streamManager.subscribe(allSymbols);
+      }
+    }
+
+    return this.streamManager;
+  }
+
+  private broadcastPrice(symbol: string, priceState: PriceState): void {
+    const msg = JSON.stringify({
+      type: "price",
+      symbol: priceState.symbol,
+      price: priceState.price,
+      bid: priceState.bid,
+      ask: priceState.ask,
+      volume: priceState.volume,
+      change_pct: priceState.change_pct,
+      updated_at: priceState.updated_at,
+    });
+
+    const barMsg = priceState.last_bar
+      ? JSON.stringify({
+          type: "bar",
+          symbol,
+          ...priceState.last_bar,
+        })
+      : null;
+
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(msg);
+        if (barMsg) ws.send(barMsg);
+      } catch {
+        // Client disconnected, hibernation will clean up
+      }
+    }
+  }
+
+  async webSocketMessage(_ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    try {
+      const data = JSON.parse(message as string) as { type: string; symbols?: string[] };
+
+      if (data.type === "subscribe" && data.symbols?.length) {
+        const manager = this.ensureStreamManager();
+        manager.subscribe(data.symbols);
+      } else if (data.type === "unsubscribe" && data.symbols?.length) {
+        if (this.streamManager) {
+          this.streamManager.unsubscribe(data.symbols);
+        }
+      }
+    } catch {
+      // Ignore malformed messages
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
+    ws.close(code, reason);
+
+    const remaining = this.ctx.getWebSockets().length;
+    if (remaining === 0 && this.streamManager) {
+      console.log("[MahoragaHarness] No dashboard clients connected, stopping stream");
+      this.streamManager.stop();
     }
   }
 
