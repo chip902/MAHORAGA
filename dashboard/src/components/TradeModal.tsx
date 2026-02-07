@@ -10,6 +10,7 @@ import type {
   OrderResult,
   TradeStep,
   TradePrefill,
+  PriceState,
 } from '../types'
 
 const API_BASE = '/api'
@@ -38,12 +39,14 @@ function formatCurrency(amount: number): string {
 interface TradeModalProps {
   onClose: () => void
   prefill?: TradePrefill
+  livePrice?: PriceState
+  onSubscribe?: (symbols: string[]) => void
 }
 
 type OrderType = 'market' | 'limit' | 'stop' | 'stop_limit'
 type TimeInForce = 'day' | 'gtc'
 
-export function TradeModal({ onClose, prefill }: TradeModalProps) {
+export function TradeModal({ onClose, prefill, livePrice, onSubscribe }: TradeModalProps) {
   const [step, setStep] = useState<TradeStep>('input')
 
   // Input state
@@ -96,12 +99,32 @@ export function TradeModal({ onClose, prefill }: TradeModalProps) {
     }
   }, [])
 
-  // Auto-fetch quote on prefill
+  // Use live price as quote when available
+  useEffect(() => {
+    if (livePrice && livePrice.price > 0 && symbol && livePrice.symbol === symbol.trim().toUpperCase()) {
+      setQuote({
+        symbol: livePrice.symbol,
+        price: livePrice.price,
+        bid: livePrice.bid,
+        ask: livePrice.ask,
+        change_pct: livePrice.change_pct,
+        volume: livePrice.volume,
+        timestamp: livePrice.updated_at,
+      })
+      setQuoteLoading(false)
+      setQuoteError(null)
+    }
+  }, [livePrice, symbol])
+
+  // Auto-fetch quote on prefill (fallback if no live price)
   useEffect(() => {
     if (prefill?.symbol) {
-      fetchQuote(prefill.symbol)
+      onSubscribe?.([prefill.symbol.trim().toUpperCase()])
+      if (!livePrice || livePrice.price <= 0) {
+        fetchQuote(prefill.symbol)
+      }
     }
-  }, [prefill?.symbol, fetchQuote])
+  }, [prefill?.symbol, fetchQuote, livePrice, onSubscribe])
 
   // Token expiry countdown
   useEffect(() => {
@@ -132,13 +155,21 @@ export function TradeModal({ onClose, prefill }: TradeModalProps) {
   }, [onClose])
 
   const handleSymbolBlur = () => {
-    if (symbol.trim()) fetchQuote(symbol.trim().toUpperCase())
+    if (symbol.trim()) {
+      const sym = symbol.trim().toUpperCase()
+      onSubscribe?.([sym])
+      fetchQuote(sym)
+    }
   }
 
   const handleSymbolKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault()
-      if (symbol.trim()) fetchQuote(symbol.trim().toUpperCase())
+      if (symbol.trim()) {
+        const sym = symbol.trim().toUpperCase()
+        onSubscribe?.([sym])
+        fetchQuote(sym)
+      }
     }
   }
 

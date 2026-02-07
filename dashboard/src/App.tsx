@@ -10,7 +10,8 @@ import { TradeModal } from './components/TradeModal'
 import { LineChart, Sparkline } from './components/LineChart'
 import { NotificationBell } from './components/NotificationBell'
 import { Tooltip, TooltipContent, TooltipPortal, useTooltip } from './components/Tooltip'
-import type { Status, Config, LogEntry, Signal, Position, SignalResearch, PortfolioSnapshot, TradePrefill, PositionEntry, StalenessAnalysis } from './types'
+import { useWebSocket } from './hooks/useWebSocket'
+import type { Status, Config, LogEntry, Signal, Position, SignalResearch, PortfolioSnapshot, TradePrefill, PositionEntry, StalenessAnalysis, PriceState } from './types'
 
 const API_BASE = '/api'
 
@@ -119,10 +120,15 @@ interface PositionRowProps {
   isCrypto: boolean
   onClose: (symbol: string) => void
   onTrade: (symbol: string) => void
+  livePrice?: PriceState
 }
 
-function PositionRow({ pos, priceHistory, posEntry, staleness, isCrypto, onClose, onTrade }: PositionRowProps) {
-  const plPct = (pos.unrealized_pl / (pos.market_value - pos.unrealized_pl)) * 100
+function PositionRow({ pos, priceHistory, posEntry, staleness, isCrypto, onClose, onTrade, livePrice }: PositionRowProps) {
+  const currentPrice = livePrice?.price || pos.current_price
+  const costBasis = pos.market_value - pos.unrealized_pl
+  const liveUnrealizedPl = livePrice ? (currentPrice * pos.qty) - costBasis : pos.unrealized_pl
+  const liveMarketValue = livePrice ? currentPrice * pos.qty : pos.market_value
+  const plPct = costBasis > 0 ? (liveUnrealizedPl / costBasis) * 100 : 0
   const holdTime = posEntry ? Math.floor((Date.now() - posEntry.entry_time) / 3600000) : null
 
   const { triggerRef, triggerProps, tooltipProps } = useTooltip<HTMLTableRowElement>({ position: 'right', delay: 200 })
@@ -144,12 +150,12 @@ function PositionRow({ pos, priceHistory, posEntry, staleness, isCrypto, onClose
           </span>
         </td>
         <td className="hud-value-sm text-right py-2 px-2 hidden sm:table-cell">{pos.qty}</td>
-        <td className="hud-value-sm text-right py-2 px-2 hidden md:table-cell">{formatCurrency(pos.market_value)}</td>
+        <td className="hud-value-sm text-right py-2 px-2 hidden md:table-cell">{formatCurrency(liveMarketValue)}</td>
         <td className={clsx(
           'hud-value-sm text-right py-2 px-2',
-          pos.unrealized_pl >= 0 ? 'text-hud-success' : 'text-hud-error'
+          liveUnrealizedPl >= 0 ? 'text-hud-success' : 'text-hud-error'
         )}>
-          <div>{formatCurrency(pos.unrealized_pl)}</div>
+          <div>{formatCurrency(liveUnrealizedPl)}</div>
           <div className="text-xs opacity-70">{formatPercent(plPct)}</div>
         </td>
         <td className="py-2 px-2">
@@ -183,7 +189,7 @@ function PositionRow({ pos, priceHistory, posEntry, staleness, isCrypto, onClose
             title={pos.symbol}
             items={[
               { label: 'Entry Price', value: posEntry ? formatCurrency(posEntry.entry_price) : 'N/A' },
-              { label: 'Current Price', value: formatCurrency(pos.current_price) },
+              { label: 'Current Price', value: formatCurrency(currentPrice) },
               { label: 'Hold Time', value: holdTime !== null ? `${holdTime}h` : 'N/A' },
               { label: 'Entry Sentiment', value: posEntry ? `${(posEntry.entry_sentiment * 100).toFixed(0)}%` : 'N/A' },
               ...(staleness ? [{
@@ -205,6 +211,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [tradeModal, setTradeModal] = useState<TradePrefill | null>(null)
+  const { prices: livePrices, connected: wsConnected, subscribe: wsSubscribe } = useWebSocket(getApiToken())
   const [showSetup, setShowSetup] = useState(false)
   const [setupChecked, setSetupChecked] = useState(false)
   const [time, setTime] = useState(new Date())
@@ -303,7 +310,14 @@ export default function App() {
   const isMarketOpen = status?.clock?.is_open ?? false
 
   const startingEquity = config?.starting_equity || 100000
-  const unrealizedPl = positions.reduce((sum, p) => sum + p.unrealized_pl, 0)
+  const unrealizedPl = positions.reduce((sum, p) => {
+    const live = livePrices[p.symbol]
+    if (live?.price) {
+      const costBasis = p.market_value - p.unrealized_pl
+      return sum + (live.price * p.qty) - costBasis
+    }
+    return sum + p.unrealized_pl
+  }, 0)
   const totalPl = account ? account.equity - startingEquity : 0
   const realizedPl = totalPl - unrealizedPl
   const totalPlPct = account ? (totalPl / startingEquity) * 100 : 0
@@ -441,10 +455,15 @@ export default function App() {
               </span>
               <span className="hud-label">v2</span>
             </div>
-            <StatusIndicator 
-              status={isMarketOpen ? 'active' : 'inactive'} 
+            <StatusIndicator
+              status={isMarketOpen ? 'active' : 'inactive'}
               label={isMarketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
               pulse={isMarketOpen}
+            />
+            <StatusIndicator
+              status={wsConnected ? 'active' : 'error'}
+              label={wsConnected ? 'LIVE' : 'OFFLINE'}
+              pulse={wsConnected}
             />
           </div>
           <div className="flex items-center gap-3 md:gap-6 flex-wrap">
@@ -542,6 +561,7 @@ export default function App() {
                           isCrypto={isCryptoSymbol(pos.symbol, config?.crypto_symbols)}
                           onClose={handleClosePosition}
                           onTrade={(symbol) => setTradeModal({ symbol, side: 'sell' })}
+                          livePrice={livePrices[pos.symbol]}
                         />
                       ))}
                     </tbody>
@@ -913,6 +933,8 @@ export default function App() {
             <TradeModal
               prefill={tradeModal}
               onClose={() => setTradeModal(null)}
+              livePrice={tradeModal?.symbol ? livePrices[tradeModal.symbol] : undefined}
+              onSubscribe={wsSubscribe}
             />
           </motion.div>
         )}
