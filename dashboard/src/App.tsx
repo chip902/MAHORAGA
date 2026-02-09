@@ -827,20 +827,20 @@ export default function App() {
                           </div>
                           {research.catalysts.length > 0 && (
                             <div className="pt-1 border-t border-hud-line/30">
-                              <span className="text-[9px] text-hud-text-dim">CATALYSTS:</span>
+                              <span className="text-[11px] text-hud-text-dim">CATALYSTS:</span>
                               <ul className="mt-1 space-y-0.5">
                                 {research.catalysts.map((c, i) => (
-                                  <li key={i} className="text-[10px] text-hud-success">+ {c}</li>
+                                  <li key={i} className="text-[12px] text-hud-success">+ {c}</li>
                                 ))}
                               </ul>
                             </div>
                           )}
                           {research.red_flags.length > 0 && (
                             <div className="pt-1 border-t border-hud-line/30">
-                              <span className="text-[9px] text-hud-text-dim">RED FLAGS:</span>
+                              <span className="text-[11px] text-hud-text-dim">RED FLAGS:</span>
                               <ul className="mt-1 space-y-0.5">
                                 {research.red_flags.map((f, i) => (
-                                  <li key={i} className="text-[10px] text-hud-error">- {f}</li>
+                                  <li key={i} className="text-[12px] text-hud-error">- {f}</li>
                                 ))}
                               </ul>
                             </div>

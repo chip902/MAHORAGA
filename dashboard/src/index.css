@@ -1,28 +1,32 @@
 @import "tailwindcss";
 
 @theme {
+  /* Backgrounds */
   --color-hud-bg: #11151a;
   --color-hud-bg-panel: #161b22;
 
-  --color-hud-primary: #8fb0be;
-  --color-hud-dim: #4a5e68;
-  --color-hud-line: rgba(143, 176, 190, 0.18);
-  --color-hud-border: rgba(143, 176, 190, 0.25);
+  /* Primary palette — boosted for readability */
+  --color-hud-primary: #bedae6;
+  --color-hud-dim: #6e8e9e;
+  --color-hud-line: rgba(160, 195, 210, 0.30);
+  --color-hud-border: rgba(160, 195, 210, 0.40);
 
-  --color-hud-text: #8fb0be;
-  --color-hud-text-dim: #5e7280;
-  --color-hud-text-bright: #dceaf0;
-  
-  --color-hud-success: #4a9868;
-  --color-hud-warning: #b89848;
-  --color-hud-error: #b84848;
-  --color-hud-purple: #8a6ab8;
-  --color-hud-cyan: #5a9ab8;
-  --color-hud-blue: #5a7ab8;
-  --color-hud-green: #4a9868;
-  --color-hud-yellow: #b89848;
-  --color-hud-red: #b84848;
-  
+  /* Text hierarchy — higher contrast */
+  --color-hud-text: #bedae6;
+  --color-hud-text-dim: #96b2c2;
+  --color-hud-text-bright: #f2f7fa;
+
+  /* Semantic colors — brighter for legibility */
+  --color-hud-success: #76d696;
+  --color-hud-warning: #e4c068;
+  --color-hud-error: #e47272;
+  --color-hud-purple: #b89ae4;
+  --color-hud-cyan: #86c8e0;
+  --color-hud-blue: #86a4e0;
+  --color-hud-green: #76d696;
+  --color-hud-yellow: #e4c068;
+  --color-hud-red: #e47272;
+
   --font-mono: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace;
 }
 
@@ -33,10 +37,10 @@
   
   html {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 14px;
     background-color: var(--color-hud-bg);
     color: var(--color-hud-text);
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
   }
   
   body {
@@ -67,48 +71,48 @@
   }
   
   .hud-label {
-    font-size: 11px;
+    font-size: 12px;
     text-transform: uppercase;
-    letter-spacing: 0.15em;
+    letter-spacing: 0.12em;
     color: var(--color-hud-text-dim);
   }
 
   .hud-value-xl {
     font-size: 40px;
-    font-weight: 300;
+    font-weight: 400;
     letter-spacing: -0.02em;
-    line-height: 1;
+    line-height: 1.1;
     color: var(--color-hud-text-bright);
   }
 
   .hud-value-lg {
     font-size: 28px;
-    font-weight: 300;
+    font-weight: 400;
     letter-spacing: -0.01em;
-    line-height: 1;
+    line-height: 1.1;
     color: var(--color-hud-text-bright);
   }
 
   .hud-value-md {
     font-size: 16px;
     font-weight: 400;
-    line-height: 1;
-    color: var(--color-hud-text);
+    line-height: 1.2;
+    color: var(--color-hud-text-bright);
   }
 
   .hud-value-sm {
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 400;
-    line-height: 1;
+    line-height: 1.2;
     color: var(--color-hud-text);
   }
 
   .hud-input {
     background: var(--color-hud-bg);
     border: 0.5px solid var(--color-hud-line);
-    color: var(--color-hud-text);
+    color: var(--color-hud-text-bright);
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 14px;
     padding: 8px 12px;
     outline: none;
     transition: border-color 0.2s;
@@ -123,7 +127,7 @@
     border: 0.5px solid var(--color-hud-primary);
     color: var(--color-hud-primary);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 13px;
     text-transform: uppercase;
     letter-spacing: 0.1em;
     padding: 8px 16px;

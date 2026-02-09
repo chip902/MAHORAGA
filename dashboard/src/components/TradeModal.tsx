@@ -512,7 +512,7 @@ export function TradeModal({ onClose, prefill, livePrice, onSubscribe }: TradeMo
                   <div className="border border-hud-error/50 bg-hud-error/5 p-3 space-y-2">
                     <span className="hud-label text-hud-error">ORDER BLOCKED</span>
                     {policy.violations.map((v: PolicyViolation, i: number) => (
-                      <div key={i} className="text-xs text-hud-error">
+                      <div key={i} className="text-sm text-hud-error">
                         {v.rule}: {v.message}
                       </div>
                     ))}
@@ -524,7 +524,7 @@ export function TradeModal({ onClose, prefill, livePrice, onSubscribe }: TradeMo
                   <div className="border border-hud-warning/50 bg-hud-warning/5 p-3 space-y-1">
                     <span className="hud-label text-hud-warning">WARNINGS</span>
                     {policy.warnings.map((w, i) => (
-                      <div key={i} className="text-xs text-hud-warning">
+                      <div key={i} className="text-sm text-hud-warning">
                         {w.rule}: {w.message}
                       </div>
                     ))}
@@ -629,7 +629,7 @@ export function TradeModal({ onClose, prefill, livePrice, onSubscribe }: TradeMo
                 ) : (
                   <div className="border border-hud-error/50 bg-hud-error/5 p-4">
                     <div className="hud-label text-hud-error mb-2">ORDER FAILED</div>
-                    <p className="text-xs text-hud-error">{submitError}</p>
+                    <p className="text-sm text-hud-error">{submitError}</p>
                   </div>
                 )}
 
