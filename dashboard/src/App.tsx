@@ -9,9 +9,11 @@ import { SetupWizard } from './components/SetupWizard'
 import { TradeModal } from './components/TradeModal'
 import { LineChart, Sparkline } from './components/LineChart'
 import { NotificationBell } from './components/NotificationBell'
+import { ProfileSelector } from './components/ProfileSelector'
+import { AdvisorTab } from './components/AdvisorTab'
 import { Tooltip, TooltipContent, TooltipPortal, useTooltip } from './components/Tooltip'
 import { useWebSocket } from './hooks/useWebSocket'
-import type { Status, Config, LogEntry, Signal, Position, SignalResearch, PortfolioSnapshot, TradePrefill, PositionEntry, StalenessAnalysis, PriceState } from './types'
+import type { Status, Config, LogEntry, Signal, Position, SignalResearch, PortfolioSnapshot, TradePrefill, PositionEntry, StalenessAnalysis, PriceState, TradingProfile } from './types'
 
 const API_BASE = '/api'
 
@@ -217,6 +219,7 @@ export default function App() {
   const [time, setTime] = useState(new Date())
   const [portfolioHistory, setPortfolioHistory] = useState<PortfolioSnapshot[]>([])
   const [portfolioPeriod, setPortfolioPeriod] = useState<'1D' | '1W' | '1M'>('1D')
+  const [selectedProfile, setSelectedProfile] = useState<TradingProfile | null>(null)
 
   useEffect(() => {
     const checkSetup = async () => {
@@ -479,6 +482,7 @@ export default function App() {
             </Tooltip>
           </div>
           <div className="flex items-center gap-3 md:gap-6 flex-wrap">
+            <ProfileSelector selectedProfile={selectedProfile} onSelect={setSelectedProfile} />
             <StatusBar
               items={[
                 { label: 'LLM COST', value: `$${costs.total_usd.toFixed(4)}`, status: costs.total_usd > 1 ? 'warning' : 'active' },
@@ -882,6 +886,10 @@ export default function App() {
             </Panel>
           </div>
         </div>
+
+        {selectedProfile?.mode === 'advisory' && (
+          <AdvisorTab profileId={selectedProfile.id} />
+        )}
 
         <footer className="mt-4 pt-3 border-t border-hud-line flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div className="flex flex-wrap gap-4 md:gap-6">
