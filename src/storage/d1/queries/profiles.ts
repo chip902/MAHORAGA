@@ -112,12 +112,13 @@ interface RecommendationRow {
 }
 
 function rowToRecommendation(row: RecommendationRow): Recommendation {
+  const { signals_json, ...rest } = row;
   return {
-    ...row,
+    ...rest,
     action: row.action as Recommendation["action"],
     order_type: row.order_type as Recommendation["order_type"],
     status: row.status as Recommendation["status"],
-    signals: JSON.parse(row.signals_json),
+    signals: JSON.parse(signals_json),
   };
 }
 
