@@ -242,6 +242,7 @@ const SOURCE_CONFIG = {
     sec_8k: 0.95,
     sec_4: 0.9,
     sec_13f: 0.7,
+    market_movers: 0.7,
   },
   // [TUNE] Reddit flair multipliers - boost/penalize based on post type
   flairMultipliers: {
@@ -1373,14 +1374,15 @@ export class MahoragaHarness extends DurableObject<Env> {
 
     await tickerCache.refreshSecTickersIfNeeded();
 
-    const [stocktwitsSignals, redditSignals, cryptoSignals, secSignals] = await Promise.all([
+    const [stocktwitsSignals, redditSignals, cryptoSignals, secSignals, moverSignals] = await Promise.all([
       this.gatherStockTwits(),
       this.gatherReddit(),
       this.gatherCrypto(),
       this.gatherSECFilings(),
+      this.gatherMarketMovers(),
     ]);
 
-    const allSignals = [...stocktwitsSignals, ...redditSignals, ...cryptoSignals, ...secSignals];
+    const allSignals = [...stocktwitsSignals, ...redditSignals, ...cryptoSignals, ...secSignals, ...moverSignals];
 
     const MAX_SIGNALS = 200;
     const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -1398,6 +1400,7 @@ export class MahoragaHarness extends DurableObject<Env> {
       reddit: redditSignals.length,
       crypto: cryptoSignals.length,
       sec: secSignals.length,
+      market_movers: moverSignals.length,
       total: this.state.signalCache.length,
     });
   }
@@ -1700,6 +1703,80 @@ export class MahoragaHarness extends DurableObject<Env> {
 
     this.log("Crypto", "gathered_signals", { count: signals.length });
     return signals;
+  }
+
+  private async gatherMarketMovers(): Promise<Signal[]> {
+    const WATCHLIST = [
+      // Mega-cap tech
+      "AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "TSLA", "AMD", "INTC", "AVGO",
+      "CRM", "ORCL", "ADBE", "NFLX", "PYPL",
+      // Finance
+      "JPM", "BAC", "GS", "MS", "V", "MA", "AXP", "BLK", "SCHW", "C",
+      // Healthcare
+      "JNJ", "UNH", "PFE", "ABBV", "MRK", "LLY", "TMO", "ABT", "BMY", "AMGN",
+      // Consumer
+      "WMT", "COST", "HD", "MCD", "NKE", "SBUX", "TGT", "LOW", "TJX", "DIS",
+      // Energy
+      "XOM", "CVX", "COP", "SLB", "EOG", "OXY", "MPC", "VLO", "PSX", "HAL",
+      // Industrials
+      "CAT", "BA", "UPS", "HON", "GE", "MMM", "RTX", "LMT", "DE", "UNP",
+      // ETFs (sector/market)
+      "SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLK", "XLV", "ARKK", "GLD", "SLV", "TLT",
+      // Popular/volatile
+      "PLTR", "SOFI", "RIVN", "LCID", "NIO", "COIN", "HOOD", "SNAP", "RBLX", "U", "DKNG",
+      "MARA", "RIOT",
+    ];
+
+    const blacklist = new Set(this.state.config.ticker_blacklist);
+    const symbols = WATCHLIST.filter((s) => !blacklist.has(s));
+
+    try {
+      const alpaca = createAlpacaProviders(this.env);
+      const snapshots = await alpaca.marketData.getSnapshots(symbols);
+
+      const signals: Signal[] = [];
+
+      for (const [symbol, snapshot] of Object.entries(snapshots)) {
+        const dailyClose = snapshot.daily_bar?.c;
+        const prevClose = snapshot.prev_daily_bar?.c;
+        const volume = snapshot.daily_bar?.v || 0;
+
+        if (!dailyClose || !prevClose || prevClose === 0) continue;
+
+        const changePct = ((dailyClose - prevClose) / prevClose) * 100;
+        const isSignificant = Math.abs(changePct) > 1 || volume > 5_000_000;
+
+        if (!isSignificant) continue;
+
+        const rawSentiment = changePct / 10;
+        const sentiment = Math.max(-1, Math.min(1, rawSentiment));
+
+        signals.push({
+          symbol,
+          source: "market_movers",
+          source_detail: changePct > 0 ? "market_mover_gainer" : "market_mover_loser",
+          sentiment,
+          raw_sentiment: rawSentiment,
+          volume,
+          freshness: 1.0,
+          source_weight: SOURCE_CONFIG.weights.market_movers,
+          reason: `${symbol} ${changePct > 0 ? "up" : "down"} ${Math.abs(changePct).toFixed(1)}% on ${(volume / 1e6).toFixed(1)}M volume`,
+          timestamp: Date.now(),
+          price: dailyClose,
+        });
+      }
+
+      this.log("MarketMovers", "gathered_signals", {
+        watchlist_size: symbols.length,
+        snapshots_returned: Object.keys(snapshots).length,
+        significant: signals.length,
+      });
+
+      return signals;
+    } catch (error) {
+      this.log("MarketMovers", "error", { message: String(error) });
+      return [];
+    }
   }
 
   private async gatherSECFilings(): Promise<Signal[]> {
