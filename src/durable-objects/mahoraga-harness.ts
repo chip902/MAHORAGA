@@ -46,6 +46,11 @@ import { createLLMProvider } from "../providers/llm/factory";
 import type { Account, LLMProvider, MarketClock, OrderParams, Position, PriceState } from "../providers/types";
 import { createD1Client } from "../storage/d1/client";
 import { getRiskState } from "../storage/d1/queries/risk-state";
+import { ProfileManager } from "../profiles/manager";
+import { RecommendationEngine } from "../profiles/recommendations";
+import { PositionTagManager } from "../profiles/position-tags";
+import { getEnabledProfiles } from "../storage/d1/queries/profiles";
+import type { TradingProfile } from "../profiles/types";
 
 // ============================================================================
 // SECTION 1: TYPES & CONFIGURATION
@@ -919,14 +924,57 @@ export class MahoragaHarness extends DurableObject<Env> {
         await this.runCryptoTrading(alpaca, positions);
       }
 
+      // Load enabled trading profiles for profile-aware routing
+      let enabledProfiles: TradingProfile[] = [];
+      try {
+        const db = createD1Client(this.env.DB);
+        enabledProfiles = await getEnabledProfiles(db);
+      } catch (e) {
+        this.log("System", "profile_load_error", { error: String(e) });
+        // Fall through — empty profiles array triggers backward-compat path
+      }
+
       if (clock.is_open) {
         if (this.isMarketJustOpened() && this.state.premarketPlan) {
           await this.executePremarketPlan();
         }
 
         if (now - this.state.lastAnalystRun >= this.state.config.analyst_interval_ms) {
+          // Run the existing analyst flow (handles autonomous execution + backward-compat)
           await this.runAnalyst();
           this.state.lastAnalystRun = now;
+
+          // Route research results to advisory profiles as recommendations
+          if (enabledProfiles.length > 0) {
+            const db = createD1Client(this.env.DB);
+            const advisoryProfiles = enabledProfiles.filter(
+              (p) => new ProfileManager().isAdvisory(p)
+            );
+
+            for (const profile of advisoryProfiles) {
+              const researchBuys = Object.values(this.state.signalResearch)
+                .filter((r) => r.verdict === "BUY")
+                .filter(
+                  (r) =>
+                    r.confidence >=
+                    (profile.params.min_analyst_confidence ??
+                      this.state.config.min_analyst_confidence)
+                );
+
+              for (const research of researchBuys.slice(0, 3)) {
+                await this.routeDecision(
+                  profile,
+                  {
+                    symbol: research.symbol,
+                    action: "buy",
+                    confidence: research.confidence,
+                    rationale: research.reasoning,
+                  },
+                  db
+                );
+              }
+            }
+          }
         }
 
         if (positions.length > 0 && now - this.state.lastResearchRun >= POSITION_RESEARCH_INTERVAL_MS) {
@@ -964,6 +1012,56 @@ export class MahoragaHarness extends DurableObject<Env> {
     }
 
     await this.scheduleNextAlarm();
+  }
+
+  /**
+   * Route a trading decision based on profile mode.
+   * Advisory profiles write a recommendation to D1.
+   * Autonomous profiles continue to the existing execution flow (caller handles).
+   */
+  private async routeDecision(
+    profile: TradingProfile,
+    decision: {
+      symbol: string;
+      action: "buy" | "sell";
+      confidence: number;
+      rationale: string;
+      qty?: number;
+      price?: number;
+    },
+    db: ReturnType<typeof createD1Client>
+  ): Promise<"advisory" | "autonomous"> {
+    const profileManager = new ProfileManager();
+
+    if (profileManager.isAdvisory(profile)) {
+      const recEngine = new RecommendationEngine(db);
+      const rec = recEngine.buildRecommendation({
+        profile_id: profile.id,
+        strategy: profile.strategy,
+        symbol: decision.symbol,
+        action: decision.action,
+        confidence: decision.confidence,
+        rationale: decision.rationale,
+        suggested_entry_price: decision.price,
+        order_type: "limit",
+        signals: [],
+      });
+      await recEngine.save(rec);
+      this.log("Advisory", "recommendation_created", {
+        profile: profile.id,
+        symbol: decision.symbol,
+        action: decision.action,
+        confidence: decision.confidence,
+      });
+      return "advisory";
+    }
+
+    this.log("Executor", "order_routed", {
+      profile: profile.id,
+      symbol: decision.symbol,
+      action: decision.action,
+    });
+    return "autonomous";
   }
 
   private async scheduleNextAlarm(): Promise<void> {
@@ -2792,7 +2890,8 @@ Response format:
     alpaca: ReturnType<typeof createAlpacaProviders>,
     symbol: string,
     confidence: number,
-    account: Account
+    account: Account,
+    profileId?: string
   ): Promise<boolean> {
     if (!symbol || symbol.trim().length === 0) {
       this.log("Executor", "buy_blocked", { reason: "INVARIANT: Empty symbol" });
@@ -2862,6 +2961,25 @@ Response format:
       });
 
       this.log("Executor", "buy_executed", { symbol: orderSymbol, isCrypto, status: order.status, size: positionSize });
+
+      // Tag position for profile tracking (non-blocking)
+      if (profileId) {
+        try {
+          const db = createD1Client(this.env.DB);
+          const tagManager = new PositionTagManager(db);
+          await tagManager.tagPosition({
+            symbol: orderSymbol,
+            profile_id: profileId,
+            entry_order_id: order.id,
+            qty: parseFloat(order.filled_qty || "0"),
+            entry_price: parseFloat(order.filled_avg_price || "0"),
+          });
+          this.log("System", "position_tagged", { symbol: orderSymbol, profile_id: profileId, order_id: order.id });
+        } catch (e) {
+          this.log("System", "position_tag_error", { symbol: orderSymbol, error: String(e) });
+        }
+      }
+
       return true;
     } catch (error) {
       this.log("Executor", "buy_failed", { symbol, error: String(error) });
