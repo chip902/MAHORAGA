@@ -1,6 +1,26 @@
 import type { Bar, BarsParams, MarketDataProvider, Quote, Snapshot } from "../types";
 import type { AlpacaClient } from "./client";
 
+interface ScreenerResponse {
+  most_actives: ScreenerResult[];
+  last_updated: string;
+}
+
+interface MoversResponse {
+  gainers?: ScreenerResult[];
+  losers?: ScreenerResult[];
+  last_updated: string;
+}
+
+export interface ScreenerResult {
+  symbol: string;
+  price: number;
+  change: number;
+  percent_change: number;
+  volume: number;
+  trade_count?: number;
+}
+
 interface AlpacaBarsResponse {
   bars: Record<string, AlpacaBar[]>;
   next_page_token?: string;
@@ -212,6 +232,27 @@ export class AlpacaMarketDataProvider implements MarketDataProvider {
       result[symbol] = parseSnapshot(symbol, snapshot);
     }
     return result;
+  }
+
+  async getMostActive(top: number = 50): Promise<ScreenerResult[]> {
+    const response = await this.client.dataRequest<ScreenerResponse>(
+      "GET",
+      "/v1beta1/screener/stocks/most-actives",
+      { top, by: "trades" }
+    );
+    return response.most_actives || [];
+  }
+
+  async getTopMovers(top: number = 50): Promise<{ gainers: ScreenerResult[]; losers: ScreenerResult[] }> {
+    const response = await this.client.dataRequest<MoversResponse>(
+      "GET",
+      "/v1beta1/screener/stocks/movers",
+      { top }
+    );
+    return {
+      gainers: response.gainers || [],
+      losers: response.losers || [],
+    };
   }
 }
 
