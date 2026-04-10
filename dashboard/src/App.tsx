@@ -865,8 +865,8 @@ export default function App() {
                         <div className="flex justify-between items-center mb-1">
                           <span className="hud-value-sm">{symbol}</span>
                           <div className="flex items-center gap-2">
-                            <span className={clsx('hud-label', getQualityColor(research.entry_quality))}>
-                              {research.entry_quality.toUpperCase()}
+                            <span className={clsx('hud-label', getQualityColor(research.entry_quality ?? 'unknown'))}>
+                              {(research.entry_quality ?? 'N/A').toUpperCase()}
                             </span>
                             <span className={clsx('hud-value-sm font-bold', getVerdictColor(research.verdict))}>
                               {research.verdict}
