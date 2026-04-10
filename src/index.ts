@@ -118,9 +118,29 @@ export default {
     }
 
     if (url.pathname.startsWith("/agent")) {
+      if (!isAuthorized(request, env)) {
+        return unauthorizedResponse();
+      }
+
+      const agentPath = url.pathname.replace("/agent", "");
+
+      // Profile & advisory routes (D1-backed, intercept before DO)
+      if (agentPath === "/profiles" && request.method === "GET") {
+        return handleListProfiles(env);
+      }
+      if (agentPath === "/advisory" && request.method === "GET") {
+        const profileId = url.searchParams.get("profile_id") ?? undefined;
+        return handleListAdvisory(env, profileId);
+      }
+      if (agentPath === "/advisory/executed" && request.method === "POST") {
+        return handleMarkExecuted(request, env);
+      }
+      if (agentPath === "/advisory/dismiss" && request.method === "POST") {
+        return handleDismissRecommendation(request, env);
+      }
+
       const stub = getHarnessStub(env);
-      const agentPath = url.pathname.replace("/agent", "") || "/status";
-      const agentUrl = new URL(agentPath, "http://harness");
+      const agentUrl = new URL(agentPath || "/status", "http://harness");
       agentUrl.search = url.search;
       return stub.fetch(
         new Request(agentUrl.toString(), {
