@@ -23,6 +23,15 @@ import {
   queryStructuredEvents,
 } from "../storage/d1/queries/events";
 import {
+  listProfiles,
+  getProfile,
+  updateProfile,
+  listActiveRecommendations,
+  markRecommendationExecuted,
+} from "../storage/d1/queries/profiles";
+import { RecommendationEngine } from "../profiles/recommendations";
+import { ProfilePolicyOverridesSchema, ProfileParamsSchema } from "../profiles/types";
+import {
   createJournalEntry,
   getActiveRules,
   getJournalStats,
@@ -77,6 +86,7 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
     this.registerNewsTools(db);
     this.registerResearchTools(db, alpaca);
     this.registerOptionsTools();
+    this.registerProfileTools(db, alpaca);
     this.registerUtilityTools();
   }
 
@@ -2095,6 +2105,382 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
               {
                 type: "text" as const,
                 text: JSON.stringify(failure({ code: ErrorCode.PROVIDER_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+  }
+
+  private registerProfileTools(db: D1Client, alpaca: ReturnType<typeof createAlpacaProviders>) {
+    // ── profiles-list ──
+    this.server.tool(
+      "profiles-list",
+      "List all trading profiles with their configuration and status",
+      {},
+      async () => {
+        const startTime = Date.now();
+        try {
+          const profiles = await listProfiles(db);
+          const result = success({ profiles, count: profiles.length });
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "profiles-list",
+            input: {},
+            output: { count: profiles.length },
+            latency_ms: Date.now() - startTime,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+
+    // ── profiles-get ──
+    this.server.tool(
+      "profiles-get",
+      "Get a specific trading profile by ID",
+      { profile_id: z.string().min(1) },
+      async ({ profile_id }) => {
+        const startTime = Date.now();
+        try {
+          const profile = await getProfile(db, profile_id);
+          if (!profile) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({ code: ErrorCode.NOT_FOUND, message: `Profile not found: ${profile_id}` }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+          const result = success({ profile });
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "profiles-get",
+            input: { profile_id },
+            output: { found: true },
+            latency_ms: Date.now() - startTime,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+
+    // ── profiles-update ──
+    this.server.tool(
+      "profiles-update",
+      "Update a trading profile's configuration (name, enabled, policy overrides, or params)",
+      {
+        profile_id: z.string().min(1),
+        name: z.string().min(1).max(128).optional(),
+        enabled: z.boolean().optional(),
+        policy: ProfilePolicyOverridesSchema.optional(),
+        params: ProfileParamsSchema.optional(),
+      },
+      async ({ profile_id, name, enabled, policy, params }) => {
+        const startTime = Date.now();
+        try {
+          const existing = await getProfile(db, profile_id);
+          if (!existing) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({ code: ErrorCode.NOT_FOUND, message: `Profile not found: ${profile_id}` }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+          await updateProfile(db, profile_id, { name, enabled, policy, params });
+          const updated = await getProfile(db, profile_id);
+          const result = success({ profile: updated });
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "profiles-update",
+            input: { profile_id, name, enabled, policy: !!policy, params: !!params },
+            output: { updated: true },
+            latency_ms: Date.now() - startTime,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+
+    // ── advisory-list ──
+    this.server.tool(
+      "advisory-list",
+      "List active advisory recommendations, optionally filtered by profile or symbol",
+      {
+        profile_id: z.string().min(1).optional(),
+        symbol: z.string().min(1).optional(),
+      },
+      async ({ profile_id, symbol }) => {
+        const startTime = Date.now();
+        try {
+          const recommendations = await listActiveRecommendations(db, profile_id, symbol);
+          const result = success({ recommendations, count: recommendations.length });
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "advisory-list",
+            input: { profile_id, symbol },
+            output: { count: recommendations.length },
+            latency_ms: Date.now() - startTime,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+
+    // ── advisory-research ──
+    this.server.tool(
+      "advisory-research",
+      "Run on-demand LLM research for an advisory profile and create a recommendation",
+      {
+        profile_id: z.string().min(1),
+        symbol: z.string().min(1),
+      },
+      async ({ profile_id, symbol }) => {
+        const startTime = Date.now();
+        const sym = symbol.toUpperCase();
+
+        if (!this.llm) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  failure({ code: ErrorCode.NOT_SUPPORTED, message: "LLM feature not enabled" }),
+                  null,
+                  2
+                ),
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        try {
+          const profile = await getProfile(db, profile_id);
+          if (!profile) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({ code: ErrorCode.NOT_FOUND, message: `Profile not found: ${profile_id}` }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+          if (profile.mode !== "advisory") {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({
+                      code: ErrorCode.INVALID_INPUT,
+                      message: `Profile ${profile_id} is not in advisory mode (mode: ${profile.mode})`,
+                    }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+
+          // Gather market data
+          const [snapshot, bars, positions, news] = await Promise.all([
+            alpaca.marketData.getSnapshot(sym),
+            alpaca.marketData.getBars(sym, "1Day", { limit: 60 }),
+            alpaca.trading.getPositions(),
+            queryNewsItems(db, { symbol: sym, limit: 5 }),
+          ]);
+
+          // Compute technicals and detect signals
+          const technicals = computeTechnicals(sym, bars);
+          const signals = detectSignals(technicals);
+          const position = positions.find((p) => p.symbol.toUpperCase() === sym);
+
+          // Generate LLM research report
+          const report = await generateResearchReport(this.llm, sym, {
+            overview: {
+              price: snapshot.latest_trade.price,
+              change_pct: ((snapshot.daily_bar.c - snapshot.prev_daily_bar.c) / snapshot.prev_daily_bar.c) * 100,
+              volume: snapshot.daily_bar.v,
+            },
+            recentNews: news.map((n) => ({ headline: n.headline, date: n.published_at ?? n.created_at })),
+            technicals: technicals as unknown as Record<string, unknown>,
+            positions: position ? [{ qty: position.qty, avg_entry_price: position.avg_entry_price }] : [],
+          });
+
+          // Derive action and confidence from signals
+          const bullishSignals = signals.filter((s: Signal) => s.direction === "bullish");
+          const bearishSignals = signals.filter((s: Signal) => s.direction === "bearish");
+
+          let action: "buy" | "sell" | "hold" | "close";
+          if (position && bearishSignals.length > bullishSignals.length) {
+            action = "close";
+          } else if (bullishSignals.length > bearishSignals.length) {
+            action = "buy";
+          } else if (bearishSignals.length > bullishSignals.length) {
+            action = "sell";
+          } else {
+            action = "hold";
+          }
+
+          const totalSignals = bullishSignals.length + bearishSignals.length;
+          const confidence = totalSignals > 0
+            ? Math.max(bullishSignals.length, bearishSignals.length) / totalSignals
+            : 0.5;
+
+          // Build and save recommendation
+          const engine = new RecommendationEngine(db);
+          const rec = engine.buildRecommendation({
+            profile_id,
+            strategy: profile.strategy,
+            symbol: sym,
+            action,
+            confidence: Math.round(confidence * 100) / 100,
+            rationale: report,
+            suggested_entry_price: snapshot.latest_trade.price,
+            order_type: "limit",
+            signals: signals.map((s: Signal) => s.type),
+          });
+          const recId = await engine.save(rec);
+
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "advisory-research",
+            input: { profile_id, symbol: sym },
+            output: { recommendation_id: recId, action, confidence },
+            latency_ms: Date.now() - startTime,
+            provider_calls: 5,
+          });
+
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  success({
+                    recommendation_id: recId,
+                    symbol: sym,
+                    action,
+                    confidence: Math.round(confidence * 100) / 100,
+                    signals: signals.map((s: Signal) => s.type),
+                    report_length: report.length,
+                  }),
+                  null,
+                  2
+                ),
+              },
+            ],
+          };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+
+    // ── advisory-mark-executed ──
+    this.server.tool(
+      "advisory-mark-executed",
+      "Mark an advisory recommendation as manually executed at a given price",
+      {
+        recommendation_id: z.string().min(1),
+        executed_price: z.number().positive(),
+      },
+      async ({ recommendation_id, executed_price }) => {
+        const startTime = Date.now();
+        try {
+          await markRecommendationExecuted(db, recommendation_id, executed_price);
+          const result = success({
+            recommendation_id,
+            executed_price,
+            status: "executed",
+          });
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "advisory-mark-executed",
+            input: { recommendation_id, executed_price },
+            output: { marked: true },
+            latency_ms: Date.now() - startTime,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
               },
             ],
             isError: true,
