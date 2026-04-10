@@ -7,6 +7,8 @@ import { generateId, hmacVerify } from "../lib/utils";
 import { consumeApprovalToken, generateApprovalToken, validateApprovalToken } from "../policy/approval";
 import { getDefaultPolicyConfig, type PolicyConfig } from "../policy/config";
 import { PolicyEngine } from "../policy/engine";
+import { RecommendationEngine } from "../profiles/recommendations";
+import { ProfileParamsSchema, ProfilePolicyOverridesSchema } from "../profiles/types";
 import { createAlpacaProviders } from "../providers/alpaca";
 import { getDTE } from "../providers/alpaca/options";
 import { classifyEvent, generateResearchReport, summarizeLearnedRules } from "../providers/llm/classifier";
@@ -23,15 +25,6 @@ import {
   queryStructuredEvents,
 } from "../storage/d1/queries/events";
 import {
-  listProfiles,
-  getProfile,
-  updateProfile,
-  listActiveRecommendations,
-  markRecommendationExecuted,
-} from "../storage/d1/queries/profiles";
-import { RecommendationEngine } from "../profiles/recommendations";
-import { ProfilePolicyOverridesSchema, ProfileParamsSchema } from "../profiles/types";
-import {
   createJournalEntry,
   getActiveRules,
   getJournalStats,
@@ -41,6 +34,13 @@ import {
   setPreferences,
 } from "../storage/d1/queries/memory";
 import { getPolicyConfig } from "../storage/d1/queries/policy-config";
+import {
+  getProfile,
+  listActiveRecommendations,
+  listProfiles,
+  markRecommendationExecuted,
+  updateProfile,
+} from "../storage/d1/queries/profiles";
 import { disableKillSwitch, enableKillSwitch, getRiskState } from "../storage/d1/queries/risk-state";
 import { insertToolLog } from "../storage/d1/queries/tool-logs";
 import { createTrade } from "../storage/d1/queries/trades";
@@ -2116,36 +2116,31 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
 
   private registerProfileTools(db: D1Client, alpaca: ReturnType<typeof createAlpacaProviders>) {
     // ── profiles-list ──
-    this.server.tool(
-      "profiles-list",
-      "List all trading profiles with their configuration and status",
-      {},
-      async () => {
-        const startTime = Date.now();
-        try {
-          const profiles = await listProfiles(db);
-          const result = success({ profiles, count: profiles.length });
-          await insertToolLog(db, {
-            request_id: this.requestId,
-            tool_name: "profiles-list",
-            input: {},
-            output: { count: profiles.length },
-            latency_ms: Date.now() - startTime,
-          });
-          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-        } catch (error) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
-              },
-            ],
-            isError: true,
-          };
-        }
+    this.server.tool("profiles-list", "List all trading profiles with their configuration and status", {}, async () => {
+      const startTime = Date.now();
+      try {
+        const profiles = await listProfiles(db);
+        const result = success({ profiles, count: profiles.length });
+        await insertToolLog(db, {
+          request_id: this.requestId,
+          tool_name: "profiles-list",
+          input: {},
+          output: { count: profiles.length },
+          latency_ms: Date.now() - startTime,
+        });
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (error) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
+            },
+          ],
+          isError: true,
+        };
       }
-    );
+    });
 
     // ── profiles-get ──
     this.server.tool(
@@ -2389,9 +2384,8 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
           }
 
           const totalSignals = bullishSignals.length + bearishSignals.length;
-          const confidence = totalSignals > 0
-            ? Math.max(bullishSignals.length, bearishSignals.length) / totalSignals
-            : 0.5;
+          const confidence =
+            totalSignals > 0 ? Math.max(bullishSignals.length, bearishSignals.length) / totalSignals : 0.5;
 
           // Build and save recommendation
           const engine = new RecommendationEngine(db);

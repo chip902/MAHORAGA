@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { getDefaultOptionsPolicyConfig, type PolicyConfig } from "../policy/config";
 import { ProfileManager } from "./manager";
 import type { TradingProfile } from "./types";
-import { getDefaultOptionsPolicyConfig, type PolicyConfig } from "../policy/config";
 
 function createBasePolicy(overrides: Partial<PolicyConfig> = {}): PolicyConfig {
   return {

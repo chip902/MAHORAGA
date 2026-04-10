@@ -41,16 +41,16 @@ import { parseBoolean } from "../lib/utils";
 import { consumeApprovalToken, generateApprovalToken, validateApprovalToken } from "../policy/approval";
 import { getDefaultPolicyConfig } from "../policy/config";
 import { PolicyEngine } from "../policy/engine";
+import { ProfileManager } from "../profiles/manager";
+import { PositionTagManager } from "../profiles/position-tags";
+import { RecommendationEngine } from "../profiles/recommendations";
+import type { TradingProfile } from "../profiles/types";
 import { AlpacaStreamManager, createAlpacaProviders } from "../providers/alpaca";
 import { createLLMProvider } from "../providers/llm/factory";
 import type { Account, LLMProvider, MarketClock, OrderParams, Position, PriceState } from "../providers/types";
 import { createD1Client } from "../storage/d1/client";
-import { getRiskState } from "../storage/d1/queries/risk-state";
-import { ProfileManager } from "../profiles/manager";
-import { RecommendationEngine } from "../profiles/recommendations";
-import { PositionTagManager } from "../profiles/position-tags";
 import { getEnabledProfiles } from "../storage/d1/queries/profiles";
-import type { TradingProfile } from "../profiles/types";
+import { getRiskState } from "../storage/d1/queries/risk-state";
 
 // ============================================================================
 // SECTION 1: TYPES & CONFIGURATION
@@ -947,18 +947,14 @@ export class MahoragaHarness extends DurableObject<Env> {
           // Route research results to advisory profiles as recommendations
           if (enabledProfiles.length > 0) {
             const db = createD1Client(this.env.DB);
-            const advisoryProfiles = enabledProfiles.filter(
-              (p) => new ProfileManager().isAdvisory(p)
-            );
+            const advisoryProfiles = enabledProfiles.filter((p) => new ProfileManager().isAdvisory(p));
 
             for (const profile of advisoryProfiles) {
               const researchBuys = Object.values(this.state.signalResearch)
                 .filter((r) => r.verdict === "BUY")
                 .filter(
                   (r) =>
-                    r.confidence >=
-                    (profile.params.min_analyst_confidence ??
-                      this.state.config.min_analyst_confidence)
+                    r.confidence >= (profile.params.min_analyst_confidence ?? this.state.config.min_analyst_confidence)
                 );
 
               for (const research of researchBuys.slice(0, 3)) {

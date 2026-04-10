@@ -23,10 +23,7 @@ function makeTag(overrides: Partial<PositionTag> = {}): PositionTag {
 describe("PositionTagManager", () => {
   describe("findDiscrepancies", () => {
     it("returns no discrepancies when tags match positions exactly", () => {
-      const tags = [
-        makeTag({ symbol: "AAPL", qty: 100 }),
-        makeTag({ symbol: "TSLA", qty: 50, id: "tag-2" }),
-      ];
+      const tags = [makeTag({ symbol: "AAPL", qty: 100 }), makeTag({ symbol: "TSLA", qty: 50, id: "tag-2" })];
       const positions = [
         { symbol: "AAPL", qty: 100 },
         { symbol: "TSLA", qty: 50 },

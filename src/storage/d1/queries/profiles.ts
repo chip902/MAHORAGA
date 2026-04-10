@@ -1,12 +1,12 @@
-import type { D1Client } from "../client";
 import { generateId, nowISO } from "../../../lib/utils";
 import type {
-  TradingProfile,
-  ProfilePolicyOverrides,
-  ProfileParams,
-  Recommendation,
   PositionTag,
+  ProfileParams,
+  ProfilePolicyOverrides,
+  Recommendation,
+  TradingProfile,
 } from "../../../profiles/types";
+import type { D1Client } from "../client";
 
 // ── Profiles ──
 
@@ -49,9 +49,7 @@ export async function getProfile(db: D1Client, id: string): Promise<TradingProfi
 }
 
 export async function getEnabledProfiles(db: D1Client): Promise<TradingProfile[]> {
-  const rows = await db.execute<ProfileRow>(
-    "SELECT * FROM trading_profiles WHERE enabled = 1 ORDER BY created_at"
-  );
+  const rows = await db.execute<ProfileRow>("SELECT * FROM trading_profiles WHERE enabled = 1 ORDER BY created_at");
   return rows.map(rowToProfile);
 }
 
@@ -133,9 +131,19 @@ export async function createRecommendation(
      order_type, signals_json, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      id, rec.profile_id, rec.symbol, rec.action, rec.confidence, rec.rationale,
-      rec.suggested_qty, rec.suggested_entry_price, rec.suggested_stop_loss, rec.suggested_take_profit,
-      rec.order_type, JSON.stringify(rec.signals), rec.expires_at,
+      id,
+      rec.profile_id,
+      rec.symbol,
+      rec.action,
+      rec.confidence,
+      rec.rationale,
+      rec.suggested_qty,
+      rec.suggested_entry_price,
+      rec.suggested_stop_loss,
+      rec.suggested_take_profit,
+      rec.order_type,
+      JSON.stringify(rec.signals),
+      rec.expires_at,
     ]
   );
   return id;
@@ -163,15 +171,12 @@ export async function listActiveRecommendations(
   return rows.map(rowToRecommendation);
 }
 
-export async function markRecommendationExecuted(
-  db: D1Client,
-  id: string,
-  price: number
-): Promise<void> {
-  await db.run(
-    "UPDATE recommendations SET status = 'executed', executed_at = ?, executed_price = ? WHERE id = ?",
-    [nowISO(), price, id]
-  );
+export async function markRecommendationExecuted(db: D1Client, id: string, price: number): Promise<void> {
+  await db.run("UPDATE recommendations SET status = 'executed', executed_at = ?, executed_price = ? WHERE id = ?", [
+    nowISO(),
+    price,
+    id,
+  ]);
 }
 
 export async function dismissRecommendation(db: D1Client, id: string): Promise<void> {
@@ -212,21 +217,14 @@ export async function createPositionTag(
   return id;
 }
 
-export async function getOpenPositionTags(
-  db: D1Client,
-  profileId: string
-): Promise<PositionTag[]> {
+export async function getOpenPositionTags(db: D1Client, profileId: string): Promise<PositionTag[]> {
   return db.execute<PositionTagRow>(
     "SELECT * FROM position_tags WHERE profile_id = ? AND closed_at IS NULL ORDER BY opened_at",
     [profileId]
   );
 }
 
-export async function getPositionTagsBySymbol(
-  db: D1Client,
-  symbol: string,
-  profileId: string
-): Promise<PositionTag[]> {
+export async function getPositionTagsBySymbol(db: D1Client, symbol: string, profileId: string): Promise<PositionTag[]> {
   return db.execute<PositionTagRow>(
     "SELECT * FROM position_tags WHERE symbol = ? AND profile_id = ? AND closed_at IS NULL",
     [symbol, profileId]

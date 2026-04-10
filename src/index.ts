@@ -4,10 +4,10 @@ import { handleCronEvent } from "./jobs/cron";
 import { MahoragaMcpAgent } from "./mcp/agent";
 import { createD1Client } from "./storage/d1/client";
 import {
-  listProfiles,
-  listActiveRecommendations,
-  markRecommendationExecuted,
   dismissRecommendation,
+  listActiveRecommendations,
+  listProfiles,
+  markRecommendationExecuted,
 } from "./storage/d1/queries/profiles";
 
 export { SessionDO } from "./durable-objects/session";

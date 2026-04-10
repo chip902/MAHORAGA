@@ -1,12 +1,12 @@
-import type { D1Client } from "../storage/d1/client";
 import type { Position } from "../providers/types";
+import type { D1Client } from "../storage/d1/client";
 import {
+  closePositionTag,
+  countOpenPositions,
   createPositionTag,
   getOpenPositionTags,
   getPositionTagsBySymbol,
-  closePositionTag,
   updatePositionTagQty,
-  countOpenPositions,
 } from "../storage/d1/queries/profiles";
 import type { PositionTag } from "./types";
 
@@ -54,10 +54,7 @@ export class PositionTagManager {
     return countOpenPositions(this.db, profileId);
   }
 
-  findDiscrepancies(
-    tags: PositionTag[],
-    positions: Pick<Position, "symbol" | "qty">[]
-  ): Discrepancy[] {
+  findDiscrepancies(tags: PositionTag[], positions: Pick<Position, "symbol" | "qty">[]): Discrepancy[] {
     const discrepancies: Discrepancy[] = [];
 
     const taggedBySymbol = new Map<string, number>();

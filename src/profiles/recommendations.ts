@@ -1,12 +1,12 @@
 import type { D1Client } from "../storage/d1/client";
 import {
   createRecommendation,
-  listActiveRecommendations,
-  markRecommendationExecuted,
   dismissRecommendation,
   expireStaleRecommendations,
+  listActiveRecommendations,
+  markRecommendationExecuted,
 } from "../storage/d1/queries/profiles";
-import { RECOMMENDATION_TTL_HOURS, type ProfileStrategy, type Recommendation } from "./types";
+import { type ProfileStrategy, RECOMMENDATION_TTL_HOURS, type Recommendation } from "./types";
 
 interface BuildRecommendationParams {
   profile_id: string;
