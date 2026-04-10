@@ -118,27 +118,29 @@ export default {
     }
 
     if (url.pathname.startsWith("/agent")) {
-      if (!isAuthorized(request, env)) {
-        return unauthorizedResponse();
-      }
-
       const agentPath = url.pathname.replace("/agent", "");
 
       // Profile & advisory routes (D1-backed, intercept before DO)
+      // These require header auth since they don't go through the DO
       if (agentPath === "/profiles" && request.method === "GET") {
+        if (!isAuthorized(request, env)) return unauthorizedResponse();
         return handleListProfiles(env);
       }
       if (agentPath === "/advisory" && request.method === "GET") {
+        if (!isAuthorized(request, env)) return unauthorizedResponse();
         const profileId = url.searchParams.get("profile_id") ?? undefined;
         return handleListAdvisory(env, profileId);
       }
       if (agentPath === "/advisory/executed" && request.method === "POST") {
+        if (!isAuthorized(request, env)) return unauthorizedResponse();
         return handleMarkExecuted(request, env);
       }
       if (agentPath === "/advisory/dismiss" && request.method === "POST") {
+        if (!isAuthorized(request, env)) return unauthorizedResponse();
         return handleDismissRecommendation(request, env);
       }
 
+      // All other /agent routes pass through to the DO (which handles its own auth, including query param tokens for WebSocket)
       const stub = getHarnessStub(env);
       const agentUrl = new URL(agentPath || "/status", "http://harness");
       agentUrl.search = url.search;
