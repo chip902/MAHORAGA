@@ -39,6 +39,8 @@ export interface PolicyContext {
   positions: Position[];
   clock: MarketClock;
   riskState: RiskState;
+  profilePositionCount?: number;   // Open positions for this profile only
+  effectiveBuyingPower?: number;   // Profile-allocated buying power
 }
 
 export interface OptionsPolicyContext {
@@ -217,7 +219,7 @@ export class PolicyEngine {
 
     const existingPosition = ctx.positions.find((p) => p.symbol.toUpperCase() === ctx.order.symbol.toUpperCase());
     const isNewPosition = !existingPosition;
-    const openPositionCount = ctx.positions.length;
+    const openPositionCount = ctx.profilePositionCount ?? ctx.positions.length;
 
     if (isNewPosition && openPositionCount >= this.config.max_open_positions) {
       violations.push({
@@ -260,7 +262,7 @@ export class PolicyEngine {
     if (ctx.order.side !== "buy") return;
 
     const estimatedNotional = this.estimateNotional(ctx.order);
-    const availableFunds = this.config.use_cash_only ? ctx.account.cash : ctx.account.buying_power;
+    const availableFunds = ctx.effectiveBuyingPower ?? (this.config.use_cash_only ? ctx.account.cash : ctx.account.buying_power);
     const fundType = this.config.use_cash_only ? "cash" : "buying power";
 
     if (estimatedNotional > availableFunds) {

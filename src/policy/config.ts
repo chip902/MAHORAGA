@@ -153,6 +153,8 @@ export function validateOptionsPolicyConfig(config: unknown): OptionsPolicyConfi
   return config as OptionsPolicyConfig;
 }
 
+export type { ProfilePolicyOverrides } from "../profiles/types";
+
 export function validatePolicyConfig(config: unknown): PolicyConfig {
   const c = config as Record<string, unknown>;
 
