@@ -45,7 +45,7 @@ import { ProfileManager } from "../profiles/manager";
 import { PositionTagManager } from "../profiles/position-tags";
 import { RecommendationEngine } from "../profiles/recommendations";
 import type { TradingProfile } from "../profiles/types";
-import { AlpacaStreamManager, createAlpacaProviders } from "../providers/alpaca";
+import { AlpacaStreamManager, createAlpacaProviders, type ScreenerResult } from "../providers/alpaca";
 import { createLLMProvider } from "../providers/llm/factory";
 import type { Account, LLMProvider, MarketClock, OrderParams, Position, PriceState } from "../providers/types";
 import { createD1Client } from "../storage/d1/client";
@@ -935,6 +935,34 @@ export class MahoragaHarness extends DurableObject<Env> {
         // Fall through — empty profiles array triggers backward-compat path
       }
 
+      // Route research results to advisory profiles (runs regardless of market hours)
+      if (enabledProfiles.length > 0 && Object.keys(this.state.signalResearch).length > 0) {
+        const db = createD1Client(this.env.DB);
+        const advisoryProfiles = enabledProfiles.filter((p) => new ProfileManager().isAdvisory(p));
+
+        for (const profile of advisoryProfiles) {
+          const researchBuys = Object.values(this.state.signalResearch)
+            .filter((r) => r.verdict === "BUY")
+            .filter(
+              (r) =>
+                r.confidence >= (profile.params.min_analyst_confidence ?? this.state.config.min_analyst_confidence)
+            );
+
+          for (const research of researchBuys.slice(0, 3)) {
+            await this.routeDecision(
+              profile,
+              {
+                symbol: research.symbol,
+                action: "buy",
+                confidence: research.confidence,
+                rationale: research.reasoning,
+              },
+              db
+            );
+          }
+        }
+      }
+
       if (clock.is_open) {
         if (this.isMarketJustOpened() && this.state.premarketPlan) {
           await this.executePremarketPlan();
@@ -944,34 +972,6 @@ export class MahoragaHarness extends DurableObject<Env> {
           // Run the existing analyst flow (handles autonomous execution + backward-compat)
           await this.runAnalyst();
           this.state.lastAnalystRun = now;
-
-          // Route research results to advisory profiles as recommendations
-          if (enabledProfiles.length > 0) {
-            const db = createD1Client(this.env.DB);
-            const advisoryProfiles = enabledProfiles.filter((p) => new ProfileManager().isAdvisory(p));
-
-            for (const profile of advisoryProfiles) {
-              const researchBuys = Object.values(this.state.signalResearch)
-                .filter((r) => r.verdict === "BUY")
-                .filter(
-                  (r) =>
-                    r.confidence >= (profile.params.min_analyst_confidence ?? this.state.config.min_analyst_confidence)
-                );
-
-              for (const research of researchBuys.slice(0, 3)) {
-                await this.routeDecision(
-                  profile,
-                  {
-                    symbol: research.symbol,
-                    action: "buy",
-                    confidence: research.confidence,
-                    rationale: research.reasoning,
-                  },
-                  db
-                );
-              }
-            }
-          }
         }
 
         if (positions.length > 0 && now - this.state.lastResearchRun >= POSITION_RESEARCH_INTERVAL_MS) {
@@ -1706,70 +1706,56 @@ export class MahoragaHarness extends DurableObject<Env> {
   }
 
   private async gatherMarketMovers(): Promise<Signal[]> {
-    const WATCHLIST = [
-      // Mega-cap tech
-      "AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "TSLA", "AMD", "INTC", "AVGO",
-      "CRM", "ORCL", "ADBE", "NFLX", "PYPL",
-      // Finance
-      "JPM", "BAC", "GS", "MS", "V", "MA", "AXP", "BLK", "SCHW", "C",
-      // Healthcare
-      "JNJ", "UNH", "PFE", "ABBV", "MRK", "LLY", "TMO", "ABT", "BMY", "AMGN",
-      // Consumer
-      "WMT", "COST", "HD", "MCD", "NKE", "SBUX", "TGT", "LOW", "TJX", "DIS",
-      // Energy
-      "XOM", "CVX", "COP", "SLB", "EOG", "OXY", "MPC", "VLO", "PSX", "HAL",
-      // Industrials
-      "CAT", "BA", "UPS", "HON", "GE", "MMM", "RTX", "LMT", "DE", "UNP",
-      // ETFs (sector/market)
-      "SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLK", "XLV", "ARKK", "GLD", "SLV", "TLT",
-      // Popular/volatile
-      "PLTR", "SOFI", "RIVN", "LCID", "NIO", "COIN", "HOOD", "SNAP", "RBLX", "U", "DKNG",
-      "MARA", "RIOT",
-    ];
-
     const blacklist = new Set(this.state.config.ticker_blacklist);
-    const symbols = WATCHLIST.filter((s) => !blacklist.has(s));
 
     try {
       const alpaca = createAlpacaProviders(this.env);
-      const snapshots = await alpaca.marketData.getSnapshots(symbols);
 
-      const signals: Signal[] = [];
+      const [mostActive, movers] = await Promise.all([
+        alpaca.marketData.getMostActive(50),
+        alpaca.marketData.getTopMovers(20),
+      ]);
 
-      for (const [symbol, snapshot] of Object.entries(snapshots)) {
-        const dailyClose = snapshot.daily_bar?.c;
-        const prevClose = snapshot.prev_daily_bar?.c;
-        const volume = snapshot.daily_bar?.v || 0;
+      // Tag each result with its source detail for signal creation
+      const tagged: Array<{ result: ScreenerResult; detail: string }> = [];
+      const seen = new Set<string>();
 
-        if (!dailyClose || !prevClose || prevClose === 0) continue;
+      const addUnique = (results: ScreenerResult[], detail: string) => {
+        for (const r of results) {
+          if (!seen.has(r.symbol) && !blacklist.has(r.symbol)) {
+            seen.add(r.symbol);
+            tagged.push({ result: r, detail });
+          }
+        }
+      };
 
-        const changePct = ((dailyClose - prevClose) / prevClose) * 100;
-        const isSignificant = Math.abs(changePct) > 1 || volume > 5_000_000;
+      addUnique(mostActive, "most_active");
+      addUnique(movers.gainers, "top_gainer");
+      addUnique(movers.losers, "top_loser");
 
-        if (!isSignificant) continue;
-
-        const rawSentiment = changePct / 10;
-        const sentiment = Math.max(-1, Math.min(1, rawSentiment));
-
-        signals.push({
-          symbol,
+      const signals: Signal[] = tagged.map(({ result, detail }) => {
+        const rawSentiment = result.percent_change / 10;
+        return {
+          symbol: result.symbol,
           source: "market_movers",
-          source_detail: changePct > 0 ? "market_mover_gainer" : "market_mover_loser",
-          sentiment,
+          source_detail: detail,
+          sentiment: Math.max(-1, Math.min(1, rawSentiment)),
           raw_sentiment: rawSentiment,
-          volume,
+          volume: result.volume,
           freshness: 1.0,
           source_weight: SOURCE_CONFIG.weights.market_movers,
-          reason: `${symbol} ${changePct > 0 ? "up" : "down"} ${Math.abs(changePct).toFixed(1)}% on ${(volume / 1e6).toFixed(1)}M volume`,
+          reason: `${result.symbol} ${result.percent_change > 0 ? "up" : "down"} ${Math.abs(result.percent_change).toFixed(1)}% on ${(result.volume / 1e6).toFixed(1)}M vol`,
           timestamp: Date.now(),
-          price: dailyClose,
-        });
-      }
+          price: result.price,
+        };
+      });
 
       this.log("MarketMovers", "gathered_signals", {
-        watchlist_size: symbols.length,
-        snapshots_returned: Object.keys(snapshots).length,
-        significant: signals.length,
+        most_active: mostActive.length,
+        gainers: movers.gainers.length,
+        losers: movers.losers.length,
+        unique_symbols: seen.size,
+        signals: signals.length,
       });
 
       return signals;
