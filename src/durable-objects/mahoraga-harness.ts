@@ -945,9 +945,11 @@ export class MahoragaHarness extends DurableObject<Env> {
           const existing = await listActiveRecommendations(db, profile.id);
           const existingSymbols = new Set(existing.map((r) => r.symbol));
 
+          const isCryptoSymbol = (s: string) => s.includes("/");
           const researchBuys = Object.values(this.state.signalResearch)
             .filter((r) => r.verdict === "BUY")
             .filter((r) => !existingSymbols.has(r.symbol))
+            .filter((r) => !isCryptoSymbol(r.symbol) || this.state.config.crypto_enabled)
             .filter(
               (r) =>
                 r.confidence >= (profile.params.min_analyst_confidence ?? this.state.config.min_analyst_confidence)
