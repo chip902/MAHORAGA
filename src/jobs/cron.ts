@@ -4,6 +4,7 @@ import { createSECEdgarProvider } from "../providers/news/sec-edgar";
 import { createD1Client } from "../storage/d1/client";
 import { cleanupExpiredApprovals } from "../storage/d1/queries/approvals";
 import { insertRawEvent, rawEventExists } from "../storage/d1/queries/events";
+import { expireStaleRecommendations } from "../storage/d1/queries/profiles";
 import { getRiskState, resetDailyLoss } from "../storage/d1/queries/risk-state";
 
 export async function handleCronEvent(cronId: string, env: Env): Promise<void> {
@@ -26,6 +27,7 @@ export async function handleCronEvent(cronId: string, env: Env): Promise<void> {
 
     case "0 * * * *":
       await runHourlyCacheRefresh(env);
+      await runRecommendationExpiry(env);
       break;
 
     default:
@@ -131,4 +133,17 @@ async function runMidnightReset(env: Env): Promise<void> {
 async function runHourlyCacheRefresh(_env: Env): Promise<void> {
   console.log("Running hourly cache refresh...");
   // TODO: Implement cache refresh for KV-cached data (movers, macro, etc.)
+}
+
+async function runRecommendationExpiry(env: Env): Promise<void> {
+  console.log("Running recommendation expiry...");
+
+  const db = createD1Client(env.DB);
+
+  try {
+    const expired = await expireStaleRecommendations(db);
+    console.log(`Expired ${expired} stale recommendations`);
+  } catch (error) {
+    console.error("Recommendation expiry error:", error);
+  }
 }
