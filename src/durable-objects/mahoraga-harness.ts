@@ -49,7 +49,7 @@ import { AlpacaStreamManager, createAlpacaProviders, type ScreenerResult } from 
 import { createLLMProvider } from "../providers/llm/factory";
 import type { Account, LLMProvider, MarketClock, OrderParams, Position, PriceState } from "../providers/types";
 import { createD1Client } from "../storage/d1/client";
-import { getEnabledProfiles } from "../storage/d1/queries/profiles";
+import { getEnabledProfiles, listActiveRecommendations } from "../storage/d1/queries/profiles";
 import { getRiskState } from "../storage/d1/queries/risk-state";
 
 // ============================================================================
@@ -941,8 +941,13 @@ export class MahoragaHarness extends DurableObject<Env> {
         const advisoryProfiles = enabledProfiles.filter((p) => new ProfileManager().isAdvisory(p));
 
         for (const profile of advisoryProfiles) {
+          // Get existing active recommendations to avoid duplicates
+          const existing = await listActiveRecommendations(db, profile.id);
+          const existingSymbols = new Set(existing.map((r) => r.symbol));
+
           const researchBuys = Object.values(this.state.signalResearch)
             .filter((r) => r.verdict === "BUY")
+            .filter((r) => !existingSymbols.has(r.symbol))
             .filter(
               (r) =>
                 r.confidence >= (profile.params.min_analyst_confidence ?? this.state.config.min_analyst_confidence)
