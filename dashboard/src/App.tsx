@@ -268,16 +268,21 @@ export default function App() {
   useEffect(() => {
     if (!setupChecked || showSetup) return
 
+    let cancelled = false
     const loadPortfolioHistory = async () => {
       const history = await fetchPortfolioHistory(portfolioPeriod)
-      if (history.length > 0) {
+      if (!cancelled) {
         setPortfolioHistory(history)
       }
     }
 
+    setPortfolioHistory([])
     loadPortfolioHistory()
     const historyInterval = setInterval(loadPortfolioHistory, 60000)
-    return () => clearInterval(historyInterval)
+    return () => {
+      cancelled = true
+      clearInterval(historyInterval)
+    }
   }, [setupChecked, showSetup, portfolioPeriod])
 
   const handleSaveConfig = async (config: Config) => {

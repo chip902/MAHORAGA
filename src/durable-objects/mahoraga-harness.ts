@@ -1321,12 +1321,14 @@ export class MahoragaHarness extends DurableObject<Env> {
         intraday_reporting: intradayReporting || "extended_hours",
       });
 
-      const snapshots = history.timestamp.map((ts, i) => ({
-        timestamp: ts * 1000,
-        equity: history.equity[i],
-        pl: history.profit_loss[i],
-        pl_pct: history.profit_loss_pct[i],
-      }));
+      const snapshots = history.timestamp
+        .map((ts, i) => ({
+          timestamp: ts * 1000,
+          equity: history.equity[i],
+          pl: history.profit_loss[i],
+          pl_pct: history.profit_loss_pct[i],
+        }))
+        .filter((s) => s.equity != null);
 
       return this.jsonResponse({
         ok: true,

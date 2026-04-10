@@ -82,6 +82,12 @@ ehthumbs.db
 .opencode/
 .windsurf/
 .github/skills/
+AGENTS.md
+CLAUDE.md
+CODEX.md
+CURSOR.md
+OPCODE.md
+WINDSURF.md
 
 # -----------------------------------------------------------------------------
 # TypeScript
