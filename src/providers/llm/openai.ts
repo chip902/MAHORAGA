@@ -42,7 +42,8 @@ export class OpenAIProvider implements LLMProvider {
       max_tokens: params.max_tokens ?? 1024,
     };
 
-    if (params.response_format) {
+    // Only send response_format to native OpenAI API — local models (LM Studio, Ollama) don't support json_object
+    if (params.response_format && this.baseUrl.includes("openai.com")) {
       body.response_format = params.response_format;
     }
 
