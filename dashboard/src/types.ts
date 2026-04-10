@@ -284,3 +284,38 @@ export interface PriceState {
   last_bar: { o: number; h: number; l: number; c: number; v: number; t: string } | null
   updated_at: string
 }
+
+// Trading Profiles
+export interface TradingProfile {
+  id: string
+  name: string
+  mode: 'autonomous' | 'advisory'
+  strategy: 'day_trading' | 'swing' | 'long_term'
+  broker: 'alpaca' | 'manual'
+  enabled: boolean
+  policy: Record<string, unknown>
+  params: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+// Advisory Recommendations
+export interface Recommendation {
+  id: string
+  profile_id: string
+  symbol: string
+  action: 'buy' | 'sell' | 'hold' | 'close'
+  confidence: number
+  rationale: string
+  suggested_qty: number | null
+  suggested_entry_price: number | null
+  suggested_stop_loss: number | null
+  suggested_take_profit: number | null
+  order_type: 'market' | 'limit'
+  signals: string[]
+  created_at: string
+  expires_at: string
+  status: 'active' | 'executed' | 'expired' | 'dismissed'
+  executed_at: string | null
+  executed_price: number | null
+}
