@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
+import { executeApprovedOrder } from "../approvals/execute";
 import type { Env } from "../env.d";
 import { ErrorCode } from "../lib/errors";
 import { generateId, hmacVerify } from "../lib/utils";
@@ -17,6 +18,7 @@ import { extractFinancialData, isAllowedDomain, scrapeUrl } from "../providers/s
 import { computeTechnicals, detectSignals, type Signal, type TechnicalIndicators } from "../providers/technicals";
 import type { LLMProvider, OptionsProvider } from "../providers/types";
 import { createD1Client, type D1Client } from "../storage/d1/client";
+import { getApprovalById } from "../storage/d1/queries/approvals";
 import {
   insertNewsItem,
   insertRawEvent,
@@ -509,6 +511,28 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
             };
           }
 
+          // Hard gate: human-gated orders can NEVER be filled by the agent.
+          // Only the server-side decision flow (Telegram/admin) submits them.
+          const approvalRow = await getApprovalById(db, validation.approval_id!);
+          if (approvalRow?.requires_human === 1) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({
+                      code: ErrorCode.INVALID_APPROVAL_TOKEN,
+                      message: "This order is human-gated. Approve it via Telegram; orders-submit cannot execute it.",
+                    }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+
           const orderParams = validation.order_params!;
           const clock = await alpaca.trading.getClock();
           const isCrypto = orderParams.asset_class === "crypto";
@@ -524,29 +548,28 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
             };
           }
 
-          const order = await alpaca.trading.createOrder({
-            symbol: orderParams.symbol,
-            qty: orderParams.qty,
-            notional: orderParams.notional,
-            side: orderParams.side,
-            type: orderParams.order_type,
-            time_in_force: orderParams.time_in_force,
-            limit_price: orderParams.limit_price,
-            stop_price: orderParams.stop_price,
-            client_order_id: validation.approval_id,
+          const exec = await executeApprovedOrder({
+            db,
+            alpaca,
+            orderParams,
+            approvalId: validation.approval_id!,
           });
-
-          await consumeApprovalToken(db, validation.approval_id!);
-          await createTrade(db, {
-            approval_id: validation.approval_id,
-            alpaca_order_id: order.id,
-            symbol: order.symbol,
-            side: order.side,
-            qty: order.qty ? parseFloat(order.qty) : undefined,
-            notional: orderParams.notional,
-            order_type: order.type,
-            status: order.status,
-          });
+          if (!exec.ok) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({ code: ErrorCode.PROVIDER_ERROR, message: exec.reason ?? "submit failed" }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+          const order = { id: exec.order_id!, symbol: orderParams.symbol, status: exec.status! };
 
           const result = success({
             message: "Order submitted",
