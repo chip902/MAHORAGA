@@ -41,6 +41,14 @@
 	// - ALPACA_PAPER ("true" for paper trading)
 	// - TWITTER_BEARER_TOKEN
 	// - DISCORD_WEBHOOK_URL
+	// - TELEGRAM_BOT_TOKEN        (secret) BotFather token
+	// - TELEGRAM_CHAT_ID          your Telegram numeric chat id (approvals locked to it)
+	// - TELEGRAM_WEBHOOK_SECRET   (secret) random string; set as Telegram setWebhook secret_token
+	// - HUMAN_GATE_MODE           off | live-only (default) | always
+	// - HUMAN_APPROVAL_TTL_SECONDS  default 3600
+	// - REVALIDATION_BAND_EQUITY    default 0.0075
+	// - REVALIDATION_BAND_CRYPTO    default 0.015
+	// - STALE_BEHAVIOR            renotify-once (default) | drop
 	"d1_databases": [
 		{
 			"binding": "DB",

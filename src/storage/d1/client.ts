@@ -67,6 +67,14 @@ export interface OrderApprovalRow {
   expires_at: string;
   used_at: string | null;
   created_at: string;
+  status: string;
+  requires_human: number;
+  human_approved: number;
+  approved_by: string | null;
+  decided_at: string | null;
+  rationale_json: string | null;
+  notified_at: string | null;
+  submitted_order_id: string | null;
 }
 
 export interface TradeRow {
