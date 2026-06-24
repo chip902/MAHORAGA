@@ -241,7 +241,7 @@ async function resolvePolicyAndGate(env: Env) {
 async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
   // Telegram setWebhook secret_token arrives in this header.
   const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-  if (!env.TELEGRAM_WEBHOOK_SECRET || secret !== env.TELEGRAM_WEBHOOK_SECRET) {
+  if (!env.TELEGRAM_WEBHOOK_SECRET || !secret || !constantTimeCompare(secret, env.TELEGRAM_WEBHOOK_SECRET)) {
     return new Response("forbidden", { status: 403 });
   }
 
