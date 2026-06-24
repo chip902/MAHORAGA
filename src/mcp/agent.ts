@@ -513,6 +513,7 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
 
           // Hard gate: human-gated orders can NEVER be filled by the agent.
           // Only the server-side decision flow (Telegram/admin) submits them.
+          // NOTE: this read is best-effort; the authoritative protection is that human-gated orders are submitted ONLY by the server-side decision flow, never by this tool.
           const approvalRow = await getApprovalById(db, validation.approval_id!);
           if (approvalRow?.requires_human === 1) {
             return {

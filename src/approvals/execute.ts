@@ -35,6 +35,10 @@ export async function executeApprovedOrder(args: {
       client_order_id: approvalId,
     });
 
+    // NOTE: this validate->submit->consume sequence is not transactional (a known TOCTOU window).
+    // It is mitigated by client_order_id = approvalId (broker-side idempotency rejects a duplicate fill)
+    // and by requires_human being immutable after row creation. Before live trading, make the read+consume
+    // transactional (see going-live checklist).
     await consumeApprovalToken(db, approvalId);
     await createTrade(db, {
       approval_id: approvalId,
