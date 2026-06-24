@@ -5,9 +5,16 @@ import { executeApprovedOrder } from "../approvals/execute";
 import type { Env } from "../env.d";
 import { ErrorCode } from "../lib/errors";
 import { generateId, hmacVerify } from "../lib/utils";
-import { consumeApprovalToken, generateApprovalToken, validateApprovalToken } from "../policy/approval";
+import { sendApprovalMessage, type TradeRationale } from "../notify/telegram";
+import {
+  consumeApprovalToken,
+  generateApprovalToken,
+  generateHumanGatedApproval,
+  validateApprovalToken,
+} from "../policy/approval";
 import { getDefaultPolicyConfig, type PolicyConfig } from "../policy/config";
 import { PolicyEngine } from "../policy/engine";
+import { getHumanGateConfig } from "../policy/human-gate-config";
 import { RecommendationEngine } from "../profiles/recommendations";
 import { ProfileParamsSchema, ProfilePolicyOverridesSchema } from "../profiles/types";
 import { createAlpacaProviders } from "../providers/alpaca";
@@ -18,7 +25,7 @@ import { extractFinancialData, isAllowedDomain, scrapeUrl } from "../providers/s
 import { computeTechnicals, detectSignals, type Signal, type TechnicalIndicators } from "../providers/technicals";
 import type { LLMProvider, OptionsProvider } from "../providers/types";
 import { createD1Client, type D1Client } from "../storage/d1/client";
-import { getApprovalById } from "../storage/d1/queries/approvals";
+import { getApprovalById, markApprovalNotified } from "../storage/d1/queries/approvals";
 import {
   insertNewsItem,
   insertRawEvent,
@@ -46,6 +53,7 @@ import {
 import { disableKillSwitch, enableKillSwitch, getRiskState } from "../storage/d1/queries/risk-state";
 import { insertToolLog } from "../storage/d1/queries/tool-logs";
 import { createTrade } from "../storage/d1/queries/trades";
+import { previewOrder } from "./order-preview";
 import type { OptionsOrderPreview } from "./types";
 import { failure, success } from "./types";
 
@@ -371,58 +379,7 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
             };
           }
 
-          const [account, positions, clock, riskState] = await Promise.all([
-            alpaca.trading.getAccount(),
-            alpaca.trading.getPositions(),
-            alpaca.trading.getClock(),
-            getRiskState(db),
-          ]);
-
-          let estimatedPrice = input.limit_price ?? input.stop_price;
-          if (!estimatedPrice) {
-            try {
-              const quote = await alpaca.marketData.getQuote(input.symbol);
-              estimatedPrice = input.side === "buy" ? quote.ask_price : quote.bid_price;
-            } catch {
-              estimatedPrice = 0;
-            }
-          }
-
-          const estimatedCost = input.notional ?? (input.qty ?? 0) * estimatedPrice;
-
-          let assetClass: "crypto" | "us_equity" = "us_equity";
-          try {
-            const asset = await alpaca.trading.getAsset(input.symbol);
-            if (asset?.class === "crypto") {
-              assetClass = "crypto";
-            }
-          } catch {
-            if (input.symbol.includes("/")) {
-              assetClass = "crypto";
-            }
-          }
-
-          let effectiveTimeInForce = input.time_in_force;
-          if (assetClass === "crypto" && (effectiveTimeInForce === "day" || effectiveTimeInForce === "fok")) {
-            effectiveTimeInForce = "gtc";
-          }
-
-          const preview = {
-            symbol: input.symbol.toUpperCase(),
-            asset_class: assetClass,
-            side: input.side,
-            qty: input.qty,
-            notional: input.notional,
-            order_type: input.order_type,
-            limit_price: input.limit_price,
-            stop_price: input.stop_price,
-            time_in_force: effectiveTimeInForce,
-            estimated_price: estimatedPrice,
-            estimated_cost: estimatedCost,
-          };
-
-          const policyEngine = new PolicyEngine(this.policyConfig!);
-          const policyResult = policyEngine.evaluate({ order: preview, account, positions, clock, riskState });
+          const { preview, policyResult } = await previewOrder(db, alpaca, this.policyConfig!, input);
 
           if (policyResult.allowed) {
             const approval = await generateApprovalToken({
@@ -593,6 +550,113 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
               {
                 type: "text" as const,
                 text: JSON.stringify(failure({ code: ErrorCode.PROVIDER_ERROR, message: String(error) }), null, 2),
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+    );
+
+    this.server.tool(
+      "orders-request",
+      "Request a HUMAN-GATED order. Runs policy, then (on pass) creates a pending approval and notifies the Board via Telegram. Does NOT execute and returns NO submit token. Report the approval_id and END your turn.",
+      {
+        symbol: z.string().min(1).max(10),
+        side: z.enum(["buy", "sell"]),
+        qty: z.number().positive().optional(),
+        notional: z.number().positive().optional(),
+        order_type: z.enum(["market", "limit", "stop", "stop_limit"]).default("market"),
+        limit_price: z.number().positive().optional(),
+        stop_price: z.number().positive().optional(),
+        time_in_force: z.enum(["day", "gtc", "ioc", "fok"]).default("day"),
+        rationale: z
+          .object({
+            summary: z.string().optional(),
+            strategy: z.string().optional(),
+            sharpe: z.number().optional(),
+            max_drawdown: z.number().optional(),
+            signal: z.string().optional(),
+            detail: z.string().optional(),
+          })
+          .optional(),
+      },
+      async (input) => {
+        const startTime = Date.now();
+        try {
+          if (!input.qty && !input.notional) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    failure({ code: ErrorCode.INVALID_INPUT, message: "Either qty or notional required" }),
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            };
+          }
+
+          const { preview, policyResult } = await previewOrder(db, alpaca, this.policyConfig!, input);
+          if (!policyResult.allowed) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(success({ preview, policy: policyResult, requested: false }), null, 2),
+                },
+              ],
+            };
+          }
+
+          const gate = getHumanGateConfig(this.env);
+          const approval = await generateHumanGatedApproval({
+            preview,
+            policyResult,
+            rationale: (input.rationale as TradeRationale) ?? null,
+            secret: this.env.KILL_SWITCH_SECRET,
+            db,
+            ttlSeconds: gate.ttlSeconds,
+          });
+
+          const notified = await sendApprovalMessage(this.env, {
+            approvalId: approval.approval_id,
+            preview,
+            rationale: input.rationale as TradeRationale | undefined,
+            expiresAt: approval.expires_at,
+          });
+          if (notified.ok) {
+            await markApprovalNotified(db, approval.approval_id);
+          }
+
+          const result = success({
+            requested: true,
+            approval_id: approval.approval_id,
+            status: "pending",
+            expires_at: approval.expires_at,
+            notified: notified.ok,
+            message: "Proposed trade is awaiting Board approval via Telegram. Do not call orders-submit.",
+          });
+
+          await insertToolLog(db, {
+            request_id: this.requestId,
+            tool_name: "orders-request",
+            input,
+            output: result,
+            latency_ms: Date.now() - startTime,
+            provider_calls: 5,
+          });
+
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(failure({ code: ErrorCode.INTERNAL_ERROR, message: String(error) }), null, 2),
               },
             ],
             isError: true,
@@ -804,7 +868,10 @@ export class MahoragaMcpAgent extends McpAgent<Env> {
         { category: "Auth", tools: ["auth-verify", "user-get"] },
         { category: "Account", tools: ["accounts-get", "portfolio-get"] },
         { category: "Positions", tools: ["positions-list", "positions-close"] },
-        { category: "Orders", tools: ["orders-preview", "orders-submit", "orders-list", "orders-cancel"] },
+        {
+          category: "Orders",
+          tools: ["orders-preview", "orders-submit", "orders-request", "orders-list", "orders-cancel"],
+        },
         { category: "Risk", tools: ["risk-status", "kill-switch-enable", "kill-switch-disable"] },
         {
           category: "Memory",
