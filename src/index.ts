@@ -1,8 +1,20 @@
+import { decideApproval } from "./approvals/decision";
 import { getHarnessStub } from "./durable-objects/mahoraga-harness";
 import type { Env } from "./env.d";
 import { handleCronEvent } from "./jobs/cron";
 import { MahoragaMcpAgent } from "./mcp/agent";
+import {
+  answerCallbackQuery,
+  isAuthorizedChatId,
+  parseCallbackData,
+  sendText,
+  type TelegramUpdate,
+} from "./notify/telegram";
+import { getDefaultPolicyConfig } from "./policy/config";
+import { getHumanGateConfig } from "./policy/human-gate-config";
+import { createAlpacaProviders } from "./providers/alpaca";
 import { createD1Client } from "./storage/d1/client";
+import { getPolicyConfig } from "./storage/d1/queries/policy-config";
 import {
   dismissRecommendation,
   listActiveRecommendations,
@@ -153,6 +165,14 @@ export default {
       );
     }
 
+    if (url.pathname === "/telegram/webhook" && request.method === "POST") {
+      return handleTelegramWebhook(request, env);
+    }
+
+    if (url.pathname.startsWith("/v1/approvals/") && url.pathname.endsWith("/decision") && request.method === "POST") {
+      return handleAdminDecision(request, env, url);
+    }
+
     return new Response("Not found", { status: 404 });
   },
 
@@ -208,4 +228,80 @@ async function handleDismissRecommendation(request: Request, env: Env): Promise<
   const db = createD1Client(env.DB);
   await dismissRecommendation(db, body.recommendation_id);
   return jsonOk({ dismissed: true });
+}
+
+async function resolvePolicyAndGate(env: Env) {
+  const db = createD1Client(env.DB);
+  const alpaca = createAlpacaProviders(env);
+  const policyConfig = (await getPolicyConfig(db)) ?? getDefaultPolicyConfig(env);
+  const gateConfig = getHumanGateConfig(env);
+  return { db, alpaca, policyConfig, gateConfig };
+}
+
+async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
+  // Telegram setWebhook secret_token arrives in this header.
+  const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+  if (!env.TELEGRAM_WEBHOOK_SECRET || secret !== env.TELEGRAM_WEBHOOK_SECRET) {
+    return new Response("forbidden", { status: 403 });
+  }
+
+  const update = (await request.json<TelegramUpdate>().catch(() => null)) as TelegramUpdate | null;
+  const cq = update?.callback_query;
+  if (!cq) return new Response("ok"); // ignore non-button updates
+
+  if (!isAuthorizedChatId(cq.from?.id, env.TELEGRAM_CHAT_ID)) {
+    await answerCallbackQuery(env, cq.id, "Not authorized");
+    return new Response("ok");
+  }
+
+  const parsed = parseCallbackData(cq.data);
+  if (!parsed) {
+    await answerCallbackQuery(env, cq.id);
+    return new Response("ok");
+  }
+
+  const { db, alpaca, policyConfig, gateConfig } = await resolvePolicyAndGate(env);
+  const result = await decideApproval({
+    env,
+    db,
+    alpaca,
+    gateConfig,
+    policyConfig,
+    approvalId: parsed.approvalId,
+    action: parsed.action,
+    decidedBy: `tg:${cq.from?.id}`,
+    nowMs: Date.now(),
+  });
+
+  await answerCallbackQuery(env, cq.id, result.status);
+  await sendText(env, `Trade ${parsed.approvalId.slice(0, 8)}: ${result.status} - ${result.detail}`);
+  return new Response("ok");
+}
+
+async function handleAdminDecision(request: Request, env: Env, url: URL): Promise<Response> {
+  // Fallback when Telegram is down. Authed by KILL_SWITCH_SECRET.
+  const secret = request.headers.get("X-Admin-Secret");
+  if (!env.KILL_SWITCH_SECRET || !secret || !constantTimeCompare(secret, env.KILL_SWITCH_SECRET)) {
+    return unauthorizedResponse();
+  }
+  const match = url.pathname.match(/^\/v1\/approvals\/([^/]+)\/decision$/);
+  const approvalId = match?.[1];
+  const body = await request.json<{ action?: "approve" | "reject" }>().catch(() => null);
+  if (!approvalId || (body?.action !== "approve" && body?.action !== "reject")) {
+    return jsonError("approvalId (path) and action ('approve'|'reject') required");
+  }
+
+  const { db, alpaca, policyConfig, gateConfig } = await resolvePolicyAndGate(env);
+  const result = await decideApproval({
+    env,
+    db,
+    alpaca,
+    gateConfig,
+    policyConfig,
+    approvalId,
+    action: body.action,
+    decidedBy: "admin",
+    nowMs: Date.now(),
+  });
+  return jsonOk(result);
 }
