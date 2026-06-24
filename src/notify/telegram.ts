@@ -1,3 +1,4 @@
+import type { Env } from "../env.d";
 import type { OrderPreview } from "../mcp/types";
 
 export type ApprovalAction = "approve" | "reject";
@@ -25,10 +26,7 @@ export function parseCallbackData(data: string | undefined): { approvalId: strin
 }
 
 // Fail closed: only the configured chat id may decide.
-export function isAuthorizedChatId(
-  fromId: number | string | undefined,
-  allowedChatId: string | undefined
-): boolean {
+export function isAuthorizedChatId(fromId: number | string | undefined, allowedChatId: string | undefined): boolean {
   if (fromId === undefined || allowedChatId === undefined || allowedChatId === "") return false;
   return String(fromId) === String(allowedChatId);
 }
@@ -69,4 +67,49 @@ export function renderApprovalMessage(input: ApprovalMessageInput): { text: stri
       ],
     },
   };
+}
+
+export interface TelegramCallbackQuery {
+  id: string;
+  data?: string;
+  from?: { id: number };
+}
+export interface TelegramUpdate {
+  callback_query?: TelegramCallbackQuery;
+}
+
+function botUrl(env: Env, method: string): string | null {
+  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  return `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`;
+}
+
+async function callTelegram(env: Env, method: string, payload: unknown): Promise<{ ok: boolean }> {
+  const url = botUrl(env, method);
+  if (!url) return { ok: false };
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return { ok: res.ok };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function sendText(env: Env, text: string): Promise<{ ok: boolean }> {
+  if (!env.TELEGRAM_CHAT_ID) return { ok: false };
+  return callTelegram(env, "sendMessage", { chat_id: env.TELEGRAM_CHAT_ID, text });
+}
+
+export async function sendApprovalMessage(env: Env, input: ApprovalMessageInput): Promise<{ ok: boolean }> {
+  if (!env.TELEGRAM_CHAT_ID) return { ok: false };
+  const { text, reply_markup } = renderApprovalMessage(input);
+  return callTelegram(env, "sendMessage", { chat_id: env.TELEGRAM_CHAT_ID, text, reply_markup });
+}
+
+// Best-effort: stops the inline-button spinner. Never throws.
+export async function answerCallbackQuery(env: Env, callbackQueryId: string, text?: string): Promise<void> {
+  await callTelegram(env, "answerCallbackQuery", { callback_query_id: callbackQueryId, text });
 }

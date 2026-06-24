@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../env.d";
 import type { OrderPreview } from "../mcp/types";
-import { isAuthorizedChatId, parseCallbackData, renderApprovalMessage } from "./telegram";
+import {
+  answerCallbackQuery,
+  isAuthorizedChatId,
+  parseCallbackData,
+  renderApprovalMessage,
+  sendApprovalMessage,
+  sendText,
+} from "./telegram";
 
 const preview: OrderPreview = {
   symbol: "AAPL",
@@ -52,5 +60,61 @@ describe("renderApprovalMessage", () => {
     expect(text).toContain("momentum breakout");
     expect(JSON.stringify(reply_markup)).toContain("abc-123:approve");
     expect(JSON.stringify(reply_markup)).toContain("abc-123:reject");
+  });
+});
+
+function tgEnv(): Env {
+  return { TELEGRAM_BOT_TOKEN: "BOT", TELEGRAM_CHAT_ID: "555" } as Env;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("telegram senders", () => {
+  it("sendText posts to the bot sendMessage endpoint with the chat id", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      })
+    );
+    const res = await sendText(tgEnv(), "hello");
+    expect(res.ok).toBe(true);
+    expect(calls[0]!.url).toContain("/botBOT/sendMessage");
+    expect(calls[0]!.body).toMatchObject({ chat_id: "555", text: "hello" });
+  });
+
+  it("sendApprovalMessage sends the rendered keyboard", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await sendApprovalMessage(tgEnv(), {
+      approvalId: "abc-123",
+      preview: preview, // from the earlier describe block
+      expiresAt: "2026-06-23T18:00:00Z",
+    });
+    expect(res.ok).toBe(true);
+    const firstCall = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(firstCall[1].body));
+    expect(JSON.stringify(body.reply_markup)).toContain("abc-123:approve");
+  });
+
+  it("returns ok:false when the bot token is missing", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const res = await sendText({} as Env, "x");
+    expect(res.ok).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("answerCallbackQuery swallows network errors", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("boom");
+      })
+    );
+    await expect(answerCallbackQuery(tgEnv(), "cq1", "ok")).resolves.toBeUndefined();
   });
 });
