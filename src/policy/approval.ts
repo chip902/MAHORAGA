@@ -1,7 +1,13 @@
 import { generateId, hashObject, hmacSign, hmacVerify } from "../lib/utils";
 import type { OrderPreview, PolicyResult } from "../mcp/types";
+import type { TradeRationale } from "../notify/telegram";
 import type { D1Client } from "../storage/d1/client";
-import { createApproval, getApprovalByToken, markApprovalUsed } from "../storage/d1/queries/approvals";
+import {
+  createApproval,
+  createHumanGatedApproval,
+  getApprovalByToken,
+  markApprovalUsed,
+} from "../storage/d1/queries/approvals";
 
 export interface GenerateApprovalParams {
   preview: OrderPreview;
@@ -102,4 +108,40 @@ export async function validateApprovalToken(params: {
 
 export async function consumeApprovalToken(db: D1Client, approvalId: string): Promise<void> {
   await markApprovalUsed(db, approvalId);
+}
+
+export interface GenerateHumanGatedParams {
+  preview: OrderPreview;
+  policyResult: PolicyResult;
+  rationale: TradeRationale | null;
+  secret: string;
+  db: D1Client;
+  ttlSeconds: number;
+}
+
+// Mirrors generateApprovalToken but writes a human-gated, pending row whose
+// PK equals the token's embedded approval id (so the decision endpoint and
+// the HMAC token agree on the id).
+export async function generateHumanGatedApproval(params: GenerateHumanGatedParams): Promise<ApprovalTokenResult> {
+  const { preview, policyResult, rationale, secret, db, ttlSeconds } = params;
+
+  const approvalId = generateId();
+  const previewHash = hashObject(preview);
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+
+  const tokenData = `${approvalId}:${previewHash}:${expiresAt}`;
+  const signature = await hmacSign(tokenData, secret);
+  const token = `${approvalId}.${signature}`;
+
+  await createHumanGatedApproval(db, {
+    approvalId,
+    preview,
+    policyResult,
+    previewHash,
+    approvalToken: token,
+    expiresAt,
+    rationale,
+  });
+
+  return { token, approval_id: approvalId, expires_at: expiresAt };
 }
