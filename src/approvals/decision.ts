@@ -42,6 +42,12 @@ export async function decideApproval(args: {
     return { status: "expired", detail: "expired before decision" };
   }
 
+  // The decision flow only ever acts on human-gated approvals. A non-gated
+  // (machine-token) row must never be driven to execution here.
+  if (row.requires_human !== 1) {
+    return { status: "failed", detail: "not a human-gated approval" };
+  }
+
   if (action === "reject") {
     await setApprovalStatus(db, approvalId, "rejected", { approved_by: decidedBy, decided_at: nowISO() });
     return { status: "rejected", detail: "rejected by Board" };
