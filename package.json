@@ -31,9 +31,9 @@
     "@ai-sdk/mistral": "^3.0.18",
     "@ai-sdk/openai": "^3.0.25",
     "@ai-sdk/xai": "^3.0.46",
-    "@modelcontextprotocol/sdk": "^1.0.0",
-    "agents": "^0.0.74",
-    "ai": "^6.0.67",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "agents": "^0.3.10",
+    "ai": "^7.0.68",
     "openai": "^6.16.0",
     "zod": "^3.23.8"
   },
@@ -42,8 +42,8 @@
     "@cloudflare/workers-types": "^4.20241218.0",
     "@types/node": "^22.10.2",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8",
-    "wrangler": "^4.61.1"
+    "vitest": "^3.2.6",
+    "wrangler": "^4.124.0"
   },
   "engines": {
     "node": ">=18.0.0"
